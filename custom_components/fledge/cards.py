@@ -513,9 +513,9 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
         out["thermostat_limits"] = {"temperature": list(own["temperature"]), "push": list(pushes(own, "temperature")),
                                     "unit": unit or "°C"}
     # The Nest's own card's rooms (#26), in Home Assistant's scale as its
-    # limits are.
+    # limits are, each saying so: the Nest turns them to its own.
     if own_rooms := rooms(rooms_of.get(OWN_LIMITS), get, unit):
-        out["thermostat_rooms"] = own_rooms
+        out["thermostat_rooms"] = [{**room, "unit": unit or "°C"} for room in own_rooms]
     return out
 
 

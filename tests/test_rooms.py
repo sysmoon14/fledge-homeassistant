@@ -41,7 +41,7 @@ def test_a_climate_card_carries_its_rooms_and_the_nest_s_own_card_its_own():
     rooms_of = {"climate.hall": ROWS, OWN_LIMITS: [{"entity": "sensor.loft", "name": "Loft", "colour": 2}]}
     shown = cards.cards(["climate.hall"], STATES.get, unit="°C", rooms_of=rooms_of)
     assert [r["name"] for r in shown["cards"][0]["rooms"]] == ["Kitchen temp", "Living room"]
-    assert shown["thermostat_rooms"] == [{"name": "Loft", "current": 21.2, "colour": "#4C9AFF"}]
+    assert shown["thermostat_rooms"] == [{"name": "Loft", "current": 21.2, "colour": "#4C9AFF", "unit": "°C"}]
     plain = cards.cards(["climate.hall"], STATES.get, unit="°C")
     assert "rooms" not in plain["cards"][0] and "thermostat_rooms" not in plain, "none: nothing sent"
 
