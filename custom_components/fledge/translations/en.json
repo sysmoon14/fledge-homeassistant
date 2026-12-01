@@ -257,7 +257,11 @@
         },
         "camera": {
           "name": "Camera",
-          "description": "Shows this camera's picture, taken now, filling the screen: a doorbell's, say."
+          "description": "Shows this camera's picture, taken now, filling the screen: a doorbell's, say. A camera that only streams (WebRTC, as some Google Nest cameras) has no picture: use Image."
+        },
+        "image": {
+          "name": "Image",
+          "description": "Shows this image entity's picture instead (a doorbell's last event, say), if there's no camera picture."
         },
         "timeout": {
           "name": "Timeout",

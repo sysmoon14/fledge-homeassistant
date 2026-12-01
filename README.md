@@ -192,6 +192,11 @@ the answer. It dismisses itself after `timeout` seconds, and `fledge.dismiss`
 takes it back. With more than one Nest, `thermostat` picks which ones show it
 (all of them when it's left out).
 
+A camera that only streams (some Google Nest cameras and doorbells, over
+WebRTC) has no picture to take: name an image entity as `image` instead (a
+doorbell's last event, say), and with neither the Nest shows the icon, title
+and message.
+
 **The doorbell:** someone rings, and the thermostat shows who's there.
 
 ```yaml

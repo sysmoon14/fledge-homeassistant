@@ -75,3 +75,19 @@ def screen(data: bytes, size: int = SCREEN) -> bytes | None:
     out = BytesIO()
     fitted.save(out, "JPEG", quality=80)
     return out.getvalue()
+
+
+def blank(data: bytes) -> bool:
+    """Whether a picture is (all but) black: what a camera sends when it
+    has no frame to give. Looked at small, so it costs little."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return False
+    try:
+        with Image.open(BytesIO(data)) as image:
+            image.draft("L", (64, 64))
+            small = image.convert("L").resize((32, 32))
+    except (OSError, ValueError):
+        return False
+    return small.getextrema()[1] <= 16

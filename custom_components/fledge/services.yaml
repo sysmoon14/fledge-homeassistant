@@ -18,6 +18,10 @@ notify:
       selector:
         entity:
           domain: camera
+    image:
+      selector:
+        entity:
+          domain: image
     timeout:
       default: 30
       selector:

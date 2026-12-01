@@ -63,6 +63,8 @@ NOTIFY_SCHEMA = vol.Schema({
     vol.Optional("title", default=""): cv.string,
     vol.Optional("icon"): cv.icon,
     vol.Optional("camera"): cv.entity_domain("camera"),
+    # A picture entity instead (a doorbell's last event, say): its picture.
+    vol.Optional("image"): cv.entity_domain("image"),
     vol.Optional("timeout", default=30): vol.All(vol.Coerce(int), vol.Range(min=3, max=3600)),
     vol.Optional("tag"): cv.string,
     vol.Optional("thermostat"): vol.All(cv.ensure_list, [cv.string]),
@@ -685,17 +687,44 @@ class Thermostat:
                 return None
         return await self.hass.async_add_executor_job(read)
 
-    async def _still(self, camera: str) -> bytes | None:
-        """A camera's picture now, about display-sized, as JPEG, or None."""
+    async def _still(self, camera: str, warn: bool = False) -> bytes | None:
+        """A camera's picture now, about display-sized, as JPEG, or None.
+        `warn`: say why there's none (a notification's), not only in debug."""
         from homeassistant.components.camera import async_get_image
+        log = _LOGGER.warning if warn else _LOGGER.debug
         try:
             # The camera (Frigate) makes it this small itself, or Home
             # Assistant scales its JPEG cheaply: little left to do here.
             image = await async_get_image(self.hass, camera, timeout=10, width=art.SCREEN, height=art.SCREEN)
-        except Exception:  # noqa: BLE001 - a camera that can't: no picture
+        except Exception as err:  # noqa: BLE001 - a camera that can't: no picture
+            # Google Nest cameras that stream over WebRTC have no stills at all.
+            log("Fledge: no picture from %s for the Nest (%s); a camera that only streams (WebRTC) has none: "
+                "try an image entity (a doorbell's last event) as `image`", camera, err or type(err).__name__)
             _LOGGER.debug("No picture from %s", camera, exc_info=True)
             return None
-        return await self.hass.async_add_executor_job(art.screen, image.content)
+        return await self._screen(camera, image.content, log)
+
+    async def _picture(self, entity: str) -> bytes | None:
+        """An image entity's picture, display-sized, as JPEG, or None."""
+        from homeassistant.components.image import async_get_image
+        try:
+            image = await async_get_image(self.hass, entity, timeout=10)
+        except Exception as err:  # noqa: BLE001 - no picture to show
+            _LOGGER.warning("Fledge: no picture from %s for the Nest (%s)", entity, err or type(err).__name__)
+            return None
+        return await self._screen(entity, image.content, _LOGGER.warning)
+
+    async def _screen(self, entity: str, data: bytes, log: Any) -> bytes | None:
+        """`data` made a picture for the Nest's screen; None (and why, in
+        `log`) if it isn't one, or it's black: a black picture would hide the
+        notification's icon."""
+        png = await self.hass.async_add_executor_job(art.screen, data)
+        if png is None:
+            log("Fledge: the picture from %s isn't one the Nest can show", entity)
+        elif await self.hass.async_add_executor_job(art.blank, png):
+            log("Fledge: the picture from %s is black (the camera gave an empty frame): sent without it", entity)
+            return None
+        return png
 
     async def _send_still(self, camera: str) -> None:
         png = await self._still(camera)
@@ -705,14 +734,18 @@ class Thermostat:
 
     async def async_notify(self, tag: str, data: dict[str, Any]) -> None:
         """A notification on the thermostat's screen, with the camera's
-        picture now if one is named."""
+        picture now if one is named, else the image entity's. With neither
+        (or none to be had), the Nest shows its icon, title and message."""
         picture = None
+        png = None
         if camera := data.get("camera"):
-            png = await self._still(camera)
-            if png:
-                picture = f"alert:{tag}"
-                topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=picture)
-                await mqtt.async_publish(self.hass, topic, png)
+            png = await self._still(camera, warn=True)
+        if not png and (image := data.get("image")):
+            png = await self._picture(image)
+        if png:
+            picture = f"alert:{tag}"
+            topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=picture)
+            await mqtt.async_publish(self.hass, topic, png)
         payload = {"id": tag, "title": data.get("title", ""), "message": data["message"], "icon": data.get("icon", ""),
                    "timeout": data.get("timeout", 30), "picture": picture}
         now = time.monotonic()
