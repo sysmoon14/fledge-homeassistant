@@ -474,7 +474,7 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
           night: bool = False, names: Mapping[str, str] | None = None, thermostat: int = 0,
           alarms: Mapping[str, Any] | None = None, faces: Mapping[str, dict[str, Any]] | None = None,
           limits: Mapping[str, Any] | None = None, unit: str | None = None,
-          cameras: Mapping[str, Any] | None = None) -> dict[str, Any]:
+          cameras: Mapping[str, Any] | None = None, rooms_of: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The cards, a device each in the order chosen, each entity's state
     from `get` (None: unknown to Home Assistant, left out), and what the
     thermostat wakes to: `device`'s place among the cards, else "chooser"
@@ -497,7 +497,10 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
     if device in ids:
         woken = ids.index(device)
     names = names or {}
-    out: dict[str, Any] = {"cards": [faces[e] if e in faces else named(card(shown[e], get, alarms, limits, cameras), names.get(e)) for e in ids],
+    rooms_of = rooms_of or {}
+    out: dict[str, Any] = {"cards": [faces[e] if e in faces else
+                                     with_rooms(named(card(shown[e], get, alarms, limits, cameras), names.get(e)), rooms_of.get(e), get, unit)
+                                     for e in ids],
                            "wake": woken}
     # Among the cards shown: those Home Assistant doesn't know are left out.
     place = sum(1 for e in entities[:max(thermostat, 0)] if known(e))
@@ -509,6 +512,10 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
     if isinstance(own.get("temperature"), (list, tuple)):
         out["thermostat_limits"] = {"temperature": list(own["temperature"]), "push": list(pushes(own, "temperature")),
                                     "unit": unit or "°C"}
+    # The Nest's own card's rooms (#26), in Home Assistant's scale as its
+    # limits are.
+    if own_rooms := rooms(rooms_of.get(OWN_LIMITS), get, unit):
+        out["thermostat_rooms"] = own_rooms
     return out
 
 
@@ -646,6 +653,79 @@ class Tries:
     def passed(self) -> None:
         self.wrong = 0
         self.lock = self.FIRST
+
+
+# Rooms on a climate card's dial (#26, protocol 18): at most this many,
+# each in one of these colours (yellow, pink, blue: apart in lightness as
+# well as hue), by its index.
+ROOMS_MAX = 3
+ROOM_COLOURS = ("#F0E442", "#F49AC8", "#4C9AFF")
+ROOM_NAME_LENGTH = 12
+
+
+def room_settings(rooms: Mapping[str, Any] | None, entities: Sequence[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Rooms on the dials as kept, by climate (of `entities` and the Nest's
+    own card, OWN_LIMITS; all if None): each at most ROOMS_MAX rows of a
+    sensor, a name (blank: the sensor's own) and a colour index, a sensor
+    and a colour once each."""
+    kept: dict[str, list[dict[str, Any]]] = {}
+    for climate, rows in (rooms or {}).items():
+        if not str(climate).startswith("climate.") or not isinstance(rows, (list, tuple)):
+            continue
+        if entities is not None and climate not in entities and climate != OWN_LIMITS:
+            continue
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, Mapping) or not str(row.get("entity") or "").startswith("sensor."):
+                continue
+            if any(r["entity"] == row["entity"] for r in out):
+                continue
+            used = {r["colour"] for r in out}
+            colour = row.get("colour")
+            if not isinstance(colour, int) or isinstance(colour, bool) or not 0 <= colour < len(ROOM_COLOURS) or colour in used:
+                colour = next(i for i in range(len(ROOM_COLOURS)) if i not in used)
+            out.append({"entity": row["entity"], "name": str(row.get("name") or "").strip()[:ROOM_NAME_LENGTH],
+                        "colour": colour})
+            if len(out) == ROOMS_MAX:
+                break
+        if out:
+            kept[climate] = out
+    return kept
+
+
+def rooms(rows: Sequence[Mapping[str, Any]] | None, get: Any, unit: str | None = None) -> list[dict[str, Any]]:
+    """A dial's rooms as the Nest takes them: each sensor that reads a
+    number now, in `unit` (the climate's, Home Assistant's), its name and
+    colour. Unavailable ones are left out."""
+    from homeassistant.const import UnitOfTemperature
+    from homeassistant.util.unit_conversion import TemperatureConverter
+
+    out: list[dict[str, Any]] = []
+    for row in (rows or [])[:ROOMS_MAX]:
+        state = get(row.get("entity")) if isinstance(row, Mapping) and row.get("entity") else None
+        if state is None:
+            continue
+        try:
+            value = float(state.state)
+        except (TypeError, ValueError):
+            continue
+        if value != value or value in (float("inf"), float("-inf")):
+            continue
+        own = state.attributes.get("unit_of_measurement")
+        temperatures = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.KELVIN)
+        if unit in temperatures and own in temperatures and own != unit:
+            value = TemperatureConverter.convert(value, own, unit)
+        colour = row.get("colour")
+        out.append({"name": (str(row.get("name") or "").strip() or _name(state))[:ROOM_NAME_LENGTH],
+                    "current": round(value, 1),
+                    "colour": ROOM_COLOURS[colour if isinstance(colour, int) and 0 <= colour < len(ROOM_COLOURS) else 0]})
+    return out
+
+
+def with_rooms(shown: dict[str, Any], rows: Sequence[Mapping[str, Any]] | None, get: Any, unit: str | None) -> dict[str, Any]:
+    """A climate card with its rooms (#26), where it has any that read now."""
+    found = rooms(rows, get, unit) if shown.get("kind") == "climate" else []
+    return {**shown, "rooms": found} if found else shown
 
 
 def camera_settings(cameras: Mapping[str, Any] | None, entities: Sequence[str] | None = None) -> dict[str, dict[str, bool]]:

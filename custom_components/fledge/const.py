@@ -69,6 +69,10 @@ SOUNDS = ("chime", "click", "none")
 CONF_SETTINGS_PIN = "settings_pin"
 # Whether the Settings card shows at all (protocol 17; shown unless False).
 CONF_SHOW_SETTINGS = "show_settings"
+# Other rooms' temperatures on a climate card's dial (#26, protocol 18), by
+# climate (OWN_LIMITS for the Nest's own card): up to 3 of {"entity": a
+# sensor, "name": on the Nest (blank: the sensor's), "colour": 0-2}.
+CONF_ROOMS = "rooms"
 FACE_DOMAIN = "fledge_face"
 # The Focus card (protocol 16): its id in CONF_ENTITIES (FOCUS_DOMAIN.focus,
 # never a real entity) and its settings (focus.SCHEMA).
@@ -125,6 +129,8 @@ PROTOCOL_FOCUS = 16
 # A camera's name left off, a notification's sound, and Settings locked
 # with a PIN or hidden.
 PROTOCOL_LOCK = 17
+# Other rooms' temperatures as ticks on a climate card's dial.
+PROTOCOL_ROOMS = 18
 
 
 def wants_lock(options: Any) -> bool:
@@ -138,11 +144,19 @@ def wants_lock(options: Any) -> bool:
             or options.get(CONF_SHOW_SETTINGS, True) is False)
 
 
-def needs(entities, show_thermostat: bool = True, glance: bool = False, limits: int = 0, lock: bool = False) -> int:
+def wants_rooms(options: Any) -> bool:
+    """Whether these options put rooms on any dial (protocol 18)."""
+    return any(isinstance(rows, list) and rows for rows in ((options or {}).get(CONF_ROOMS) or {}).values())
+
+
+def needs(entities, show_thermostat: bool = True, glance: bool = False, limits: int = 0, lock: bool = False,
+          rooms: bool = False) -> int:
     """The protocol a thermostat's build needs for these cards, for its
     own card hidden, for a glance of its own (`glance`), for rings with
-    limits (`limits`: cards.limits_level), and for protocol 17's settings
-    (`lock`: wants_lock)."""
+    limits (`limits`: cards.limits_level), for protocol 17's settings
+    (`lock`: wants_lock), and for rooms on a dial (`rooms`: wants_rooms)."""
+    if rooms:
+        return PROTOCOL_ROOMS
     if lock:
         return PROTOCOL_LOCK
     if any(str(e).startswith(f"{FOCUS_DOMAIN}.") for e in entities or []):

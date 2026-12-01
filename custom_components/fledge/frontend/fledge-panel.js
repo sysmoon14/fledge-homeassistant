@@ -127,6 +127,11 @@ const FOCUS_PROTOCOL = 16;
 // A camera's name left off, the notifications' sound, and Settings locked or
 // hidden (nestlocal ui::PROTOCOL).
 const LOCK_PROTOCOL = 17;
+// Other rooms on a climate dial (#26, cards.py ROOM_COLOURS): at most three,
+// each in one of these colours, its tick cased in black to show on any face.
+const ROOMS_PROTOCOL = 18;
+const ROOMS_MAX = 3;
+const ROOM_COLOURS = [["#F0E442", "Yellow"], ["#F49AC8", "Pink"], ["#4C9AFF", "Blue"]];
 // A notification's sound on the Nest.
 const ALERT_SOUNDS = [["chime", "Chime", "As now: the Nest's notification chime"], ["click", "Click", "Just the Nest's click"],
   ["none", "None", "Silent: it only lights up"]];
@@ -526,8 +531,72 @@ function climateRing(f, card, target) {
     }
     return { c: base, shape: "short" };
   }, label && !f.fledge ? label.gap : null);
+  roomTicks(f, card, target);
   if (label) nowLabel(f, card, label);
   if (target != null && card.mode !== "off") f.big(target, (card.step || 0.5) < 1, "");
+}
+
+// Other rooms on the dial (#26; the Nest's screens.rs): a coloured tick,
+// cased in black, at each room's temperature. The target and the
+// temperature now keep their ticks; rooms, coolest first, keep a clear tick
+// from every mark placed before them, moving the way their value lies (a
+// tie, away from the range between target and now). A room off the dial is
+// an arrow just past that end.
+function roomTicks(f, card, target) {
+  const rooms = (card.rooms || []).filter((r) => typeof r.current === "number");
+  if (!rooms.length) return;
+  const span = Math.max(card.max - card.min, 0.5);
+  const tickOf = (t) => tickAt((t - card.min) / span);
+  const taken = [];
+  const set = target != null && card.mode !== "off";
+  if (set) taken.push({ tick: tickOf(target), temp: target, kind: "target" });
+  if (card.current != null) taken.push({ tick: tickOf(card.current), temp: card.current, kind: "now" });
+  const blocked = (t) => t < 0 || t > TICKS - 1 || taken.some((m) => Math.abs(m.tick - t) < 2);
+  const marks = [];
+  for (const r of [...rooms].sort((a, b) => a.current - b.current)) {
+    const out = r.current < card.min ? -1 : r.current > card.max ? 1 : 0;
+    if (out) {
+      const at = out < 0 ? -1 : TICKS;
+      const [tx, ty] = onCircle(tickAngle(at + out * 2.5), 206);
+      const [ax, ay] = onCircle(tickAngle(at), 196);
+      const [bx, by] = onCircle(tickAngle(at), 216);
+      marks.push(`<polygon points="${[tx, ty, ax, ay, bx, by].map(r1).join(",")}" fill="${r.colour}" stroke="rgba(0,0,0,.85)" stroke-width="2" stroke-linejoin="round"/>`);
+      continue;
+    }
+    let tick = tickOf(r.current);
+    if (blocked(tick)) {
+      const near = [...taken].sort((a, b) => Math.abs(a.tick - tick) - Math.abs(b.tick - tick))[0];
+      const side = r.current > near.temp ? 1 : r.current < near.temp ? -1
+        : near.kind === "target" ? ((card.current ?? target) <= target ? 1 : -1)
+        : near.kind === "now" && set ? (target >= card.current ? -1 : 1) : 1;
+      let found = null;
+      for (let d = 1; d <= 12 && found === null; d++) if (!blocked(tick + side * d)) found = tick + side * d;
+      for (let d = 1; d <= 12 && found === null; d++) if (!blocked(tick - side * d)) found = tick - side * d;
+      if (found !== null) tick = found;
+    }
+    taken.push({ tick, temp: r.current });
+    const [inner, outer] = f.fledge ? [197, 227] : [171, 233];
+    const [x1, y1] = onCircle(tickAngle(tick), inner).map(r1);
+    const [x2, y2] = onCircle(tickAngle(tick), outer).map(r1);
+    marks.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="rgba(0,0,0,.85)" stroke-width="8" stroke-linecap="round"/>`,
+      `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${r.colour}" stroke-width="4.5" stroke-linecap="round"/>`);
+  }
+  f.svg.push(marks.join(""));
+}
+
+// The rooms' names under the number, each after a dot in its tick's colour.
+function roomLegend(f, rooms, y, c) {
+  rooms = (rooms || []).filter((r) => typeof r.current === "number");
+  if (!rooms.length) return;
+  const widths = rooms.map((r) => 15 + estimate(r.name, 20, 0));
+  const gap = 22;
+  let x = 240 - (widths.reduce((s, w) => s + w, 0) + gap * (rooms.length - 1)) / 2;
+  rooms.forEach((r, k) => {
+    f.svg.push(`<circle cx="${r1(x + 6)}" cy="${y - 7}" r="7" fill="rgba(0,0,0,.85)"/>`,
+      `<circle cx="${r1(x + 6)}" cy="${y - 7}" r="5.5" fill="${r.colour}"/>`);
+    f.text(x + 19, y, r.name, 20, { anchor: "start", c, max: 140 });
+    x += widths[k] + gap;
+  });
 }
 
 // The temperature now, small beside its tick, away from the target: shown
@@ -601,6 +670,7 @@ const FACES = {
     const state = card.action || String(card.mode || "").replace(/_/g, " ");
     f.line(366, [now, state].filter(Boolean).join(" · "), active ? N.SOFT : N.GREY);
     climateRing(f, card, target);
+    if (target != null && card.mode !== "off") roomLegend(f, card.rooms, 336, active ? N.SOFT : N.GREY);
   },
   media(f, card, ctx) {
     f.face(N.BLACK);
@@ -732,6 +802,8 @@ const FACES = {
       const tint = !active ? N.GREY : !f.fledge ? N.WHITE : card.action === "cooling" ? [170, 205, 255] : [255, 201, 166];
       f.dialWords(161, above, tint, card.action === "heating" ? "mdi:fire" : card.action === "cooling" ? "mdi:snowflake" : null);
       if (nest.next) f.dialWords(343, `Until ${nest.next}`, soft);
+      // Under the number, where Until doesn't need the row.
+      else roomLegend(f, card.rooms, 343, soft);
     }
     if (!off && nest.boost) f.line(392, `Hot water boost · ${nest.boost} min`, soft);
     if (off) {
@@ -1147,6 +1219,7 @@ class FledgePanel extends HTMLElement {
       alarms: JSON.parse(JSON.stringify(options.alarms || {})),
       limits: JSON.parse(JSON.stringify(options.limits || {})),
       cameras: JSON.parse(JSON.stringify(options.cameras || {})),
+      rooms: JSON.parse(JSON.stringify(options.rooms || {})),
       alert_sound: options.alert_sound || "chime",
       show_settings: options.show_settings !== false,
       // The Settings PIN: whether one is kept (never the PIN itself), a new
@@ -1248,6 +1321,15 @@ class FledgePanel extends HTMLElement {
     return !!this._draft && this._fingerprint(this._draft) !== this._saved;
   }
 
+  // Rooms on the dials as saved: climates among `entities` and the Nest's
+  // own card, rows with a sensor chosen.
+  _roomsFor(entities, draft = this._draft) {
+    return Object.fromEntries(Object.entries(draft.rooms || {})
+      .filter(([k]) => k === OWN_LIMITS || entities.includes(k))
+      .map(([k, rows]) => [k, rows.filter((r) => r.entity).map((r) => ({ entity: r.entity, name: (r.name || "").trim(), colour: r.colour }))])
+      .filter(([, rows]) => rows.length));
+  }
+
   _refreshSoon() {
     clearTimeout(this._timer);
     this._timer = setTimeout(() => this._refresh(), 400);
@@ -1263,7 +1345,7 @@ class FledgePanel extends HTMLElement {
     try {
       this._preview = await this._hass.callWS({ type: "fledge/preview", entities: this._entities(), climate: climate || null,
         entry_id: this._current.entry_id, faces: this._facesOf(), glance: d.glance, weather: d.weather || null,
-        limits: this._limitsFor(this._entities()), focus: d.focus, cameras: d.cameras,
+        limits: this._limitsFor(this._entities()), focus: d.focus, cameras: d.cameras, rooms: this._roomsFor(this._entities()),
         names: Object.fromEntries(Object.entries(d.names).filter(([k, v]) => (isFace(k) || isFocus(k)) && v.trim())) });
     } catch (err) {
       this._error = err?.message || String(err);
@@ -1303,7 +1385,7 @@ class FledgePanel extends HTMLElement {
         faces: this._facesOf(),
         focus: d.focus,
         cameras: Object.fromEntries(Object.entries(d.cameras).filter(([k, v]) => entities.includes(k) && v.show_name === false)),
-        alert_sound: d.alert_sound, show_settings: d.show_settings,
+        alert_sound: d.alert_sound, show_settings: d.show_settings, rooms: this._roomsFor(entities),
         ...(d.pin_remove ? { settings_pin: null } : d.pin_new ? { settings_pin: d.pin_new } : {}),
       });
       const name = d.device_name.trim();
@@ -1385,7 +1467,7 @@ class FledgePanel extends HTMLElement {
     }
     const boost = state("_hot_water_boost", "select")?.state;
     // As the Nest names its own card: the name given here, else "Thermostat".
-    const named = { ...card, name: this._draft.device_name.trim() || "Thermostat" };
+    const named = { ...card, name: this._draft.device_name.trim() || "Thermostat", rooms: this._preview.thermostat_rooms || [] };
     const clock = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     // While Home Assistant decides when to heat (nestlocal demand.rs), its
     // card is a status: what it's doing and why, and the hot water.
@@ -1688,6 +1770,7 @@ class FledgePanel extends HTMLElement {
         ${this._acting() ? `<div><div class="muted small">On the ring</div>
           ${THERMOSTAT_RING.map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><span>${esc(v)}</span></div>`).join("")}</div>` : ""}
         ${this._acting() ? this._limitSettings(OWN_LIMITS, "climate", this._ownRange()) : ""}
+        ${this._acting() ? this._roomSettings(OWN_LIMITS) : ""}
         ${old ? `<div class="banner warn inline">The Nest's Fledge build keeps it first until it updates (Thermostat tab).</div>` : ""}
         <div class="actions">${this._moves()}
           ${t.climate ? `<button class="btn ghost" data-act="more" data-id="${esc(t.climate)}">Open</button>` : ""}</div>
@@ -1708,6 +1791,7 @@ class FledgePanel extends HTMLElement {
       ${domain === "alarm_control_panel" ? this._alarmSettings(id) : ""}
       ${domain === "camera" ? this._cameraSettings(id) : ""}
       ${this._limitSettings(id, domain)}
+      ${domain === "climate" ? this._roomSettings(id) : ""}
       <div class="kv"><span>Wake straight to this card</span>${this._switch("wakehere", wakes, "Wake straight to this card")}</div>
       <div class="actions">${this._moves()}
         <button class="btn ghost" data-act="more" data-id="${esc(id)}">Open</button>
@@ -1860,6 +1944,34 @@ class FledgePanel extends HTMLElement {
         ${id === OWN_LIMITS && limits.temperature && this._current.protocol != null && this._current.protocol < OWN_LIMITS_PROTOCOL
           ? `<div class="banner warn inline">The Nest's Fledge build is older than limits on its own card: it turns as far as it goes until it updates (Thermostat tab).</div>` : ""}
         ${rows}
+      </div>`;
+  }
+
+  // Other rooms' temperatures on a climate's dial (#26): up to three sensors,
+  // each named and coloured.
+  _roomSettings(key) {
+    const rows = this._draft.rooms[key] || [];
+    const old = rows.some((r) => r.entity) && this._current.protocol != null && this._current.protocol < ROOMS_PROTOCOL;
+    const row = (r, i) => {
+      const friendly = r.entity ? this._hass.states[r.entity]?.attributes.friendly_name || r.entity : "";
+      const swatches = ROOM_COLOURS.map(([hex, word], c) => `<button class="swatch ${r.colour === c ? "on" : ""}" style="background:${hex}"
+        data-act="roomcolour" data-i="${i}" data-c="${c}" aria-pressed="${r.colour === c}" aria-label="${esc(`${word} for ${friendly || "this room"}`)}"></button>`).join("");
+      return `<div class="room">
+        ${this._entityField(`dialroom${i}`, "sensor", "Sensor", r.entity, false, "temperature")}
+        <div class="split">
+          <div class="field"><label for="roomname-${i}">Name on the Nest</label>
+            <input id="roomname-${i}" type="text" maxlength="12" placeholder="${esc((friendly || "Kitchen").slice(0, 12))}" value="${esc(r.name || "")}" data-input="roomname" data-i="${i}"></div>
+          <div class="field"><span class="muted small">Colour</span><span class="swatches">${swatches}</span></div>
+        </div>
+        <div class="actions"><span class="grow"></span><button class="btn text bad" data-act="roomdel" data-i="${i}">Remove room</button></div>
+      </div>`;
+    };
+    return `<div class="group">
+        <div class="muted small">Rooms on the dial</div>
+        <p class="muted small">Read-only: each room is a coloured tick at its temperature, named under the number.</p>
+        ${rows.map(row).join("")}
+        ${rows.length < ROOMS_MAX ? `<button class="btn ghost" data-act="roomadd">Add a room</button>` : ""}
+        ${old ? `<div class="banner warn inline">The Nest needs Fledge v0.14.0-rc.2 for this (Thermostat tab).</div>` : ""}
       </div>`;
   }
 
@@ -2773,6 +2885,34 @@ class FledgePanel extends HTMLElement {
       case "dimoff": this._draft.dim_off = !this._draft.dim_off; this._render(); return;
       case "showthermo": this._draft.show_thermostat = !this._draft.show_thermostat; this._render(); return;
       case "showsettings": this._draft.show_settings = !this._draft.show_settings; this._render(); return;
+      case "roomadd": {
+        const rows = (this._draft.rooms[this._limitId()] ||= []);
+        const used = rows.map((r) => r.colour);
+        if (rows.length < ROOMS_MAX) rows.push({ entity: "", name: "", colour: [0, 1, 2].find((c) => !used.includes(c)) ?? 0 });
+        this._render();
+        return;
+      }
+      case "roomdel": {
+        const key = this._limitId();
+        const rows = this._draft.rooms[key] || [];
+        rows.splice(Number(el.dataset.i), 1);
+        if (!rows.length) delete this._draft.rooms[key];
+        this._render();
+        this._refreshSoon();
+        return;
+      }
+      case "roomcolour": {
+        const rows = this._draft.rooms[this._limitId()] || [];
+        const i = Number(el.dataset.i);
+        const c = Number(el.dataset.c);
+        // A colour once each: the room that had it takes this one's.
+        const other = rows.find((r, k) => k !== i && r.colour === c);
+        if (other && rows[i]) other.colour = rows[i].colour;
+        if (rows[i]) rows[i].colour = c;
+        this._render();
+        this._refreshSoon();
+        return;
+      }
       case "camname": {
         const id = this._draft.order[this._sel];
         const shown = this._draft.cameras[id]?.show_name !== false;
@@ -2898,6 +3038,11 @@ class FledgePanel extends HTMLElement {
       const face = d.faces[d.order[this._sel]];
       if (face) face.hold = el.value || null;
       this._render();
+    } else if (what === "roomname") {
+      const row = (d.rooms[this._limitId()] || [])[Number(el.dataset.i)];
+      if (row) row.name = el.value.slice(0, 12);
+      this._render();
+      this._refreshSoon();
     } else if (what === "pinnew" || what === "pinagain") {
       d[what === "pinnew" ? "pin_new" : "pin_again"] = el.value.replace(/[^0-9]/g, "").slice(0, 8);
       this._render();
@@ -3062,6 +3207,13 @@ class FledgePanel extends HTMLElement {
 
   _choose(key, value) {
     const g = this._draft.glance;
+    if (key.startsWith("dialroom")) {
+      const row = (this._draft.rooms[this._limitId()] || [])[Number(key.slice(8))];
+      if (row) row.entity = value || "";
+      this._render();
+      this._refreshSoon();
+      return;
+    }
     if (key === "focusbusy") {
       const busy = this._draft.focus.busy_when;
       if (value && !busy.includes(value)) busy.push(value);
@@ -3285,6 +3437,10 @@ ha-entity-picker,ha-icon-picker{display:block}
 .who{display:flex;align-items:center;gap:12px}
 .field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .field label{font-size:12px;color:var(--fl-muted)}
+.room{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-top:1px solid var(--fl-line, rgba(127,127,127,.2))}
+.swatches{display:flex;gap:8px;align-items:center;min-height:44px}
+.swatch{width:30px;height:30px;border-radius:50%;border:2px solid rgba(0,0,0,.6);padding:0;cursor:pointer;box-shadow:0 0 0 2px transparent}
+.swatch.on{box-shadow:0 0 0 3px var(--primary-text-color,#fff)}
 input[type=text],input[type=number],input[type=search],input[type=password],.pick{background:var(--fl-field);border:0;border-bottom:1px solid var(--fl-muted);border-radius:6px 6px 0 0;color:inherit;font:inherit;font-size:15px;padding:11px 12px;min-height:44px}
 .pick{font-size:14px;padding:8px 10px}
 .pick.wide{width:100%}

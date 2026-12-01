@@ -12,7 +12,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er, 
 from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
 
 from . import cards, faces
-from .const import (DOCS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, CONF_FACES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
+from .const import (CONF_ROOMS, wants_rooms, DOCS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, CONF_FACES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
                     CONF_WEATHER, CONF_WAKE, CONF_WAKE_DEVICE, DOMAIN, DOMAINS, FAR_DARK, FAR_GLANCE, FAR_WAKE, NEAR_GLANCE,
                     NEAR_NONE, NEAR_WAKE, TOPIC_PREFIX, WAKE_AUTO, WAKE_CHOOSER, WAKE_THERMOSTAT, presence)
 
@@ -122,6 +122,10 @@ def options_from(user_input: dict[str, Any], names: dict[str, str] | None = None
         options[CONF_SETTINGS_PIN] = pin
     if user_input.get(CONF_SHOW_SETTINGS) is False:
         options[CONF_SHOW_SETTINGS] = False
+    # Rooms on the dials (#26), for climates still among the cards and the
+    # Nest's own card.
+    if rooms := cards.room_settings(user_input.get(CONF_ROOMS), options[CONF_ENTITIES]):
+        options[CONF_ROOMS] = rooms
     return options
 
 
@@ -196,7 +200,7 @@ class FledgeConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 # The panel's own settings, which the options flow keeps as they are.
-KEPT = (CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS)
+KEPT = (CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, CONF_ROOMS)
 
 
 class FledgeOptionsFlow(OptionsFlow):
