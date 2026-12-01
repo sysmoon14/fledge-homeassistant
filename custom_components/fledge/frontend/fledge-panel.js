@@ -3285,7 +3285,7 @@ ha-entity-picker,ha-icon-picker{display:block}
 .who{display:flex;align-items:center;gap:12px}
 .field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .field label{font-size:12px;color:var(--fl-muted)}
-input[type=text],input[type=number],input[type=search],.pick{background:var(--fl-field);border:0;border-bottom:1px solid var(--fl-muted);border-radius:6px 6px 0 0;color:inherit;font:inherit;font-size:15px;padding:11px 12px;min-height:44px}
+input[type=text],input[type=number],input[type=search],input[type=password],.pick{background:var(--fl-field);border:0;border-bottom:1px solid var(--fl-muted);border-radius:6px 6px 0 0;color:inherit;font:inherit;font-size:15px;padding:11px 12px;min-height:44px}
 .pick{font-size:14px;padding:8px 10px}
 .pick.wide{width:100%}
 input:focus,.pick:focus{outline:none;border-bottom:2px solid var(--fl-primary)}
