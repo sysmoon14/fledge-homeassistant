@@ -195,7 +195,8 @@ takes it back. With more than one Nest, `thermostat` picks which ones show it
 A camera that only streams (some Google Nest cameras and doorbells, over
 WebRTC) has no picture to take: name an image entity as `image` instead (a
 doorbell's last event, say), and with neither the Nest shows the icon, title
-and message.
+and message. `sound` picks `chime`, `click` or `none` for one notification;
+each Nest's own choice is in the panel's Notifications tab (Fledge v0.14.0).
 
 **The doorbell:** someone rings, and the thermostat shows who's there.
 

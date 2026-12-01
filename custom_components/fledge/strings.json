@@ -118,6 +118,13 @@
         "busy_off": "Busy off",
         "length": "Set the next block's length"
       }
+    },
+    "sound": {
+      "options": {
+        "chime": "Chime",
+        "click": "Click",
+        "none": "None"
+      }
     }
   },
   "issues": {
@@ -241,7 +248,7 @@
   "services": {
     "notify": {
       "name": "Notify on the thermostat",
-      "description": "Shows a notification on the Nest's screen, waking it, with a chime. A press answers it and a long press (or its time running out) dismisses it; either fires a fledge_notification event with its tag. Returns the tag.",
+      "description": "Shows a notification on the Nest's screen, waking it, with a chime (or the sound chosen). A press answers it and a long press (or its time running out) dismisses it; either fires a fledge_notification event with its tag. Returns the tag.",
       "fields": {
         "message": {
           "name": "Message",
@@ -262,6 +269,10 @@
         "image": {
           "name": "Image",
           "description": "Shows this image entity's picture instead (a doorbell's last event, say), if there's no camera picture."
+        },
+        "sound": {
+          "name": "Sound",
+          "description": "Its sound on the Nest: a chime, a click or none. Left out, the Nest's own choice (Notifications in Fledge's panel). Needs Fledge v0.14.0 on the Nest."
         },
         "timeout": {
           "name": "Timeout",

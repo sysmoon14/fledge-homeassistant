@@ -1,5 +1,7 @@
 """Constants for Fledge, the companion of a Nest thermostat running Fledge."""
 
+from typing import Any
+
 DOMAIN = "fledge"
 
 # Fledge's documentation (GitHub Pages of sysmoon14/fledge): DOCS + "<page>.html".
@@ -54,6 +56,19 @@ CONF_ALARMS = "alarms"
 # (FACE_DOMAIN.<key>, never a real entity): each its layout, lines, actions
 # and hold (faces.SCHEMA).
 CONF_FACES = "faces"
+# A camera card's settings, by entity: "show_name" False leaves its name off
+# the picture once it's opened (protocol 17).
+CONF_CAMERAS = "cameras"
+# The sound a notification makes on the Nest (protocol 17): SOUNDS, chime
+# unless set; fledge.notify's `sound` picks one for a single notification.
+CONF_ALERT_SOUND = "alert_sound"
+SOUNDS = ("chime", "click", "none")
+# A PIN the Nest asks for before its Settings card or its own dial and menus
+# (protocol 17). Never kept as the PIN: {"salt": 16 random bytes in hex,
+# "hash": SHA-256 in hex of the salt's hex then the PIN, "length": its digits}.
+CONF_SETTINGS_PIN = "settings_pin"
+# Whether the Settings card shows at all (protocol 17; shown unless False).
+CONF_SHOW_SETTINGS = "show_settings"
 FACE_DOMAIN = "fledge_face"
 # The Focus card (protocol 16): its id in CONF_ENTITIES (FOCUS_DOMAIN.focus,
 # never a real entity) and its settings (focus.SCHEMA).
@@ -107,12 +122,29 @@ PROTOCOL_PUSH = 14
 PROTOCOL_OWN_LIMITS = 15
 # The Focus card, its timer on the Nest.
 PROTOCOL_FOCUS = 16
+# A camera's name left off, a notification's sound, and Settings locked
+# with a PIN or hidden.
+PROTOCOL_LOCK = 17
 
 
-def needs(entities, show_thermostat: bool = True, glance: bool = False, limits: int = 0) -> int:
+def wants_lock(options: Any) -> bool:
+    """Whether these options ask for any of protocol 17's: a camera's name
+    left off, a notification sound other than the chime, a Settings PIN or
+    the Settings card hidden."""
+    options = options or {}
+    return (any(isinstance(v, dict) and v.get("show_name") is False for v in (options.get(CONF_CAMERAS) or {}).values())
+            or options.get(CONF_ALERT_SOUND, "chime") != "chime"
+            or bool(options.get(CONF_SETTINGS_PIN))
+            or options.get(CONF_SHOW_SETTINGS, True) is False)
+
+
+def needs(entities, show_thermostat: bool = True, glance: bool = False, limits: int = 0, lock: bool = False) -> int:
     """The protocol a thermostat's build needs for these cards, for its
-    own card hidden, for a glance of its own (`glance`), and for rings
-    with limits (`limits`: cards.limits_level)."""
+    own card hidden, for a glance of its own (`glance`), for rings with
+    limits (`limits`: cards.limits_level), and for protocol 17's settings
+    (`lock`: wants_lock)."""
+    if lock:
+        return PROTOCOL_LOCK
     if any(str(e).startswith(f"{FOCUS_DOMAIN}.") for e in entities or []):
         return PROTOCOL_FOCUS
     if limits >= 3:

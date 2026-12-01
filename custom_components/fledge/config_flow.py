@@ -12,7 +12,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er, 
 from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
 
 from . import cards, faces
-from .const import (DOCS, CONF_FACES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
+from .const import (DOCS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, CONF_FACES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
                     CONF_WEATHER, CONF_WAKE, CONF_WAKE_DEVICE, DOMAIN, DOMAINS, FAR_DARK, FAR_GLANCE, FAR_WAKE, NEAR_GLANCE,
                     NEAR_NONE, NEAR_WAKE, TOPIC_PREFIX, WAKE_AUTO, WAKE_CHOOSER, WAKE_THERMOSTAT, presence)
 
@@ -111,6 +111,17 @@ def options_from(user_input: dict[str, Any], names: dict[str, str] | None = None
     limits = cards.limit_settings(limits, options[CONF_ENTITIES])
     if limits:
         options[CONF_LIMITS] = limits
+    # Protocol 17's: cameras' names left off, the notifications' sound, the
+    # Settings PIN (only ever as its salted hash) and Settings hidden.
+    cameras = cards.camera_settings(user_input.get(CONF_CAMERAS), options[CONF_ENTITIES])
+    if cameras:
+        options[CONF_CAMERAS] = cameras
+    if user_input.get(CONF_ALERT_SOUND) in SOUNDS and user_input[CONF_ALERT_SOUND] != "chime":
+        options[CONF_ALERT_SOUND] = user_input[CONF_ALERT_SOUND]
+    if pin := cards.settings_lock(user_input.get(CONF_SETTINGS_PIN)):
+        options[CONF_SETTINGS_PIN] = pin
+    if user_input.get(CONF_SHOW_SETTINGS) is False:
+        options[CONF_SHOW_SETTINGS] = False
     return options
 
 
@@ -184,6 +195,10 @@ class FledgeConfigFlow(ConfigFlow, domain=DOMAIN):
         return FledgeOptionsFlow()
 
 
+# The panel's own settings, which the options flow keeps as they are.
+KEPT = (CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS)
+
+
 class FledgeOptionsFlow(OptionsFlow):
     """Changing which devices the thermostat shows, and what it wakes to."""
 
@@ -200,7 +215,8 @@ class FledgeOptionsFlow(OptionsFlow):
             return self.async_create_entry(data=options_from({**user_input, CONF_ENTITIES: entities, CONF_THERMOSTAT: place,
                                                               CONF_GLANCE_SETTINGS: glance,
                                                               CONF_FACES: self.config_entry.options.get(CONF_FACES),
-                                                              CONF_FOCUS: self.config_entry.options.get(CONF_FOCUS)}, names, alarms,
+                                                              CONF_FOCUS: self.config_entry.options.get(CONF_FOCUS),
+                                                              **{k: self.config_entry.options.get(k) for k in KEPT}}, names, alarms,
                                                              self.config_entry.options.get(CONF_LIMITS)))
         serial = self.config_entry.data[CONF_SERIAL]
         return self.async_show_form(step_id="init",

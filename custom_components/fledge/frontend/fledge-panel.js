@@ -124,6 +124,12 @@ const isFace = (id) => typeof id === "string" && id.startsWith(FACE);
 const FOCUS = "fledge_focus.focus";
 const isFocus = (id) => id === FOCUS;
 const FOCUS_PROTOCOL = 16;
+// A camera's name left off, the notifications' sound, and Settings locked or
+// hidden (nestlocal ui::PROTOCOL).
+const LOCK_PROTOCOL = 17;
+// A notification's sound on the Nest.
+const ALERT_SOUNDS = [["chime", "Chime", "As now: the Nest's notification chime"], ["click", "Click", "Just the Nest's click"],
+  ["none", "None", "Silent: it only lights up"]];
 const FOCUS_DEFAULTS = { focus: 25, short_break: 5, long_break: 15, every: 4, straight_on: false, keep_on: true,
   wake_to: true, sound: "three", busy_when: [], busy_end_after: 60, busy_status: "" };
 // Its lengths, as the panel lets them be set: [key, label, unit, min, max].
@@ -1022,7 +1028,7 @@ class FledgePanel extends HTMLElement {
     this._gpreview = null;
     // The face card being designed on the Glance tab (its id), else the glance.
     this._gface = null;
-    this._note = { title: "Washing's done", message: "The washing machine has finished.", camera: "", timeout: 30 };
+    this._note = { title: "Washing's done", message: "The washing machine has finished.", camera: "", sound: "", timeout: 30 };
     this._seen = {};
     this._drag = null;
     this._pickers = !!customElements.get("ha-entity-picker");
@@ -1140,6 +1146,12 @@ class FledgePanel extends HTMLElement {
       names: { ...(options.names || {}) },
       alarms: JSON.parse(JSON.stringify(options.alarms || {})),
       limits: JSON.parse(JSON.stringify(options.limits || {})),
+      cameras: JSON.parse(JSON.stringify(options.cameras || {})),
+      alert_sound: options.alert_sound || "chime",
+      show_settings: options.show_settings !== false,
+      // The Settings PIN: whether one is kept (never the PIN itself), a new
+      // one being typed twice, or the kept one to be removed.
+      pin_set: !!options.settings_pin, pin_new: "", pin_again: "", pin_remove: false,
       device_name: t?.name_by_user || "",
       glance: JSON.parse(JSON.stringify(t?.glance || { layout: "clock", hours: "auto", ampm: true, lines: {}, colour: true,
         night: { mode: "off", after: 30, before: 0, from: "22:00", until: "07:00", state: "on", layout: "analog", dim: true, lines: {} } })),
@@ -1251,7 +1263,7 @@ class FledgePanel extends HTMLElement {
     try {
       this._preview = await this._hass.callWS({ type: "fledge/preview", entities: this._entities(), climate: climate || null,
         entry_id: this._current.entry_id, faces: this._facesOf(), glance: d.glance, weather: d.weather || null,
-        limits: this._limitsFor(this._entities()), focus: d.focus,
+        limits: this._limitsFor(this._entities()), focus: d.focus, cameras: d.cameras,
         names: Object.fromEntries(Object.entries(d.names).filter(([k, v]) => (isFace(k) || isFocus(k)) && v.trim())) });
     } catch (err) {
       this._error = err?.message || String(err);
@@ -1268,6 +1280,13 @@ class FledgePanel extends HTMLElement {
     this._render();
     const d = this._draft;
     const entities = this._entities();
+    const pinWrong = this._pinWrong();
+    if (pinWrong) {
+      this._busy = false;
+      this._error = pinWrong;
+      this._render();
+      return;
+    }
     try {
       await this._hass.callWS({
         type: "fledge/save", entry_id: t.entry_id, entities, wake: d.wake, thermostat: this._place(),
@@ -1283,6 +1302,9 @@ class FledgePanel extends HTMLElement {
         glance_settings: d.glance,
         faces: this._facesOf(),
         focus: d.focus,
+        cameras: Object.fromEntries(Object.entries(d.cameras).filter(([k, v]) => entities.includes(k) && v.show_name === false)),
+        alert_sound: d.alert_sound, show_settings: d.show_settings,
+        ...(d.pin_remove ? { settings_pin: null } : d.pin_new ? { settings_pin: d.pin_new } : {}),
       });
       const name = d.device_name.trim();
       if (t.device_id && name !== (t.name_by_user || "")) {
@@ -1684,6 +1706,7 @@ class FledgePanel extends HTMLElement {
       <div><div class="muted small">On the ring</div>
         ${(RING[domain] || []).map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><span>${esc(v)}</span></div>`).join("")}</div>
       ${domain === "alarm_control_panel" ? this._alarmSettings(id) : ""}
+      ${domain === "camera" ? this._cameraSettings(id) : ""}
       ${this._limitSettings(id, domain)}
       <div class="kv"><span>Wake straight to this card</span>${this._switch("wakehere", wakes, "Wake straight to this card")}</div>
       <div class="actions">${this._moves()}
@@ -1838,6 +1861,48 @@ class FledgePanel extends HTMLElement {
           ? `<div class="banner warn inline">The Nest's Fledge build is older than limits on its own card: it turns as far as it goes until it updates (Thermostat tab).</div>` : ""}
         ${rows}
       </div>`;
+  }
+
+  // A camera's: whether its name shows over its picture once opened (off
+  // for a picture that is the content itself: a QR code, a floor plan).
+  _cameraSettings(id) {
+    const shown = this._draft.cameras[id]?.show_name !== false;
+    const old = !shown && this._current.protocol != null && this._current.protocol < LOCK_PROTOCOL;
+    return `<div class="kv"><span>Show its name when opened<span class="sub">${shown ? "Over the bottom of the picture" : "The picture alone, edge to edge"}</span></span>${this._switch("camname", shown, "Show its name when opened")}</div>
+      ${old ? `<div class="banner warn inline">The Nest needs Fledge v0.14.0 for this (Thermostat tab).</div>` : ""}`;
+  }
+
+  // Why the PIN being typed can't be saved, or "".
+  _pinWrong() {
+    const d = this._draft;
+    if (d.pin_remove || (!d.pin_new && !d.pin_again)) return "";
+    if (!/^[0-9]{4,8}$/.test(d.pin_new)) return "A Settings PIN is 4 to 8 digits.";
+    if (d.pin_new !== d.pin_again) return "The two Settings PINs don't match.";
+    return "";
+  }
+
+  // Settings on the Nest: shown or not, and locked with a PIN.
+  _settingsSection() {
+    const d = this._draft;
+    const t = this._current;
+    const kept = d.pin_set && !d.pin_remove;
+    const used = !d.show_settings || kept || d.pin_new;
+    const old = used && t.protocol != null && t.protocol < LOCK_PROTOCOL;
+    const wrong = (d.pin_new || d.pin_again) && d.pin_new.length >= 4 && d.pin_again.length >= d.pin_new.length ? this._pinWrong() : "";
+    return `<section class="card pad">
+      <h2>Settings on the Nest</h2>
+      <p class="muted small">The Settings card always comes last. From it, and from the Nest's own dial, its own menus are a press away: its mode, its temperature, its network.</p>
+      <div class="kv"><span>Show the Settings card<span class="sub">${d.show_settings ? "Last among the cards" : "Hidden: this Nest is set up from Home Assistant only"}</span></span>${this._switch("showsettings", d.show_settings, "Show the Settings card")}</div>
+      <div class="kv"><span>PIN<span class="sub">${kept ? "Set: Settings and the Nest's own menus ask for it" : d.pin_remove ? "Removed when you save" : "None: anyone can open Settings"}</span></span>
+        ${kept ? `<button class="btn ghost" data-act="pinremove">Remove</button>` : d.pin_remove ? `<button class="btn ghost" data-act="pinkeep">Keep it</button>` : ""}</div>
+      ${d.pin_remove ? "" : `<div class="split">
+        <div class="field"><label for="pinnew">${kept ? "New PIN" : "PIN"}</label><input id="pinnew" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" value="${esc(d.pin_new)}" data-input="pinnew"></div>
+        <div class="field"><label for="pinagain">Again</label><input id="pinagain" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" value="${esc(d.pin_again)}" data-input="pinagain"></div>
+      </div>`}
+      ${wrong ? `<p class="badtext small">${esc(wrong)}</p>` : ""}
+      <p class="muted small">4 to 8 digits, entered on the ring. Five wrong tries lock it for five minutes. It keeps guests out of the Nest's menus, nothing more: it reaches the Nest over your MQTT broker as a salted hash, and Home Assistant doesn't keep the PIN itself.</p>
+      ${old ? `<div class="banner warn inline">The Nest needs Fledge v0.14.0 for these (Thermostat tab).</div>` : ""}
+    </section>`;
   }
 
   // An alarm's settings: its modes on the ring, each named as on the Nest,
@@ -2292,7 +2357,9 @@ class FledgePanel extends HTMLElement {
   _notifyTab() {
     const n = this._note;
     const yaml = ["action: fledge.notify", "data:", n.title ? `  title: ${n.title}` : null, `  message: ${n.message}`,
-      n.camera ? `  camera: ${n.camera}` : null, `  timeout: ${n.timeout}`].filter((l) => l != null).join("\n");
+      n.camera ? `  camera: ${n.camera}` : null, n.sound ? `  sound: ${n.sound}` : null, `  timeout: ${n.timeout}`].filter((l) => l != null).join("\n");
+    const d = this._draft;
+    const old = d.alert_sound !== "chime" && this._current.protocol != null && this._current.protocol < LOCK_PROTOCOL;
     return `<div class="cols">
       <section class="card pad">
         <h2>Try a notification</h2>
@@ -2303,13 +2370,24 @@ class FledgePanel extends HTMLElement {
           <div class="field">${this._entityField("camera", "camera", "Camera picture", n.camera)}</div>
           <div class="field narrowfield"><label for="nto">Shows for (s)</label><input id="nto" type="number" min="3" max="3600" value="${esc(n.timeout)}" data-input="note" data-key="timeout"></div>
         </div>
+        <div class="field narrowfield"><label for="nsound">Sound</label>
+          <select id="nsound" class="pick" data-input="note" data-key="sound"><option value="" ${n.sound ? "" : "selected"}>The Nest's own</option>${ALERT_SOUNDS.map(([v, l]) =>
+            `<option value="${v}" ${v === n.sound ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>
         <div class="actions"><button class="btn solid" data-act="send" ${n.message.trim() ? "" : "disabled"}>Send to the Nest</button>
           <button class="btn ghost" data-act="copy">Copy as automation action</button></div>
       </section>
       <section class="card pad">
         <h2>In an automation</h2>
         <pre><code>${esc(yaml)}</code></pre>
-        <p class="muted small">Add <code>tag</code> to dismiss it later with <code>fledge.dismiss</code>.</p>
+        <p class="muted small">Add <code>tag</code> to dismiss it later with <code>fledge.dismiss</code>. A camera that only streams (some Google Nest cameras) has no picture to send: use <code>image</code> with an image entity, such as a doorbell's last event.</p>
+      </section>
+      <section class="card pad">
+        <h2>Sound on this Nest</h2>
+        <p class="muted small">What a notification sounds like unless it says (<code>sound</code>).</p>
+        ${ALERT_SOUNDS.map(([k, label, sub]) => `<label class="opt ${d.alert_sound === k ? "on" : ""}">
+          <input type="radio" name="alertsound" value="${k}" ${d.alert_sound === k ? "checked" : ""} data-input="alertsound">
+          <span class="text"><span class="name">${esc(label)}</span><span class="sub">${esc(sub)}</span></span></label>`).join("")}
+        ${old ? `<div class="banner warn inline">The Nest needs Fledge v0.14.0 for this (Thermostat tab).</div>` : ""}
       </section>
     </div>`;
   }
@@ -2344,6 +2422,7 @@ class FledgePanel extends HTMLElement {
         </div>
       </section>
       ${this._role()}
+      ${this._settingsSection()}
       ${this._temperatures()}
     </div>`;
   }
@@ -2693,6 +2772,18 @@ class FledgePanel extends HTMLElement {
       case "wakenow": this._hass.callService("button", "press", { entity_id: this._current.entities.wake_screen }); return;
       case "dimoff": this._draft.dim_off = !this._draft.dim_off; this._render(); return;
       case "showthermo": this._draft.show_thermostat = !this._draft.show_thermostat; this._render(); return;
+      case "showsettings": this._draft.show_settings = !this._draft.show_settings; this._render(); return;
+      case "camname": {
+        const id = this._draft.order[this._sel];
+        const shown = this._draft.cameras[id]?.show_name !== false;
+        if (shown) this._draft.cameras[id] = { show_name: false };
+        else delete this._draft.cameras[id];
+        this._render();
+        this._refreshSoon();
+        return;
+      }
+      case "pinremove": Object.assign(this._draft, { pin_remove: true, pin_new: "", pin_again: "" }); this._render(); return;
+      case "pinkeep": this._draft.pin_remove = false; this._render(); return;
       case "role": this._roleAsk = true; this._render(); this.shadowRoot.querySelector('[data-act="roleconfirm"]')?.focus(); return;
       case "closerole": this._roleAsk = false; break;
       case "roleconfirm": {
@@ -2806,6 +2897,12 @@ class FledgePanel extends HTMLElement {
     } else if (what === "facehold" && e.type === "change") {
       const face = d.faces[d.order[this._sel]];
       if (face) face.hold = el.value || null;
+      this._render();
+    } else if (what === "pinnew" || what === "pinagain") {
+      d[what === "pinnew" ? "pin_new" : "pin_again"] = el.value.replace(/[^0-9]/g, "").slice(0, 8);
+      this._render();
+    } else if (what === "alertsound" && e.type === "change") {
+      d.alert_sound = el.value;
       this._render();
     } else if (what === "devicename") {
       d.device_name = el.value;
@@ -3081,6 +3178,7 @@ class FledgePanel extends HTMLElement {
     const n = this._note;
     const data = { message: n.message, title: n.title, timeout: Math.max(3, Math.min(3600, n.timeout || 30)) };
     if (n.camera) data.camera = n.camera;
+    if (n.sound) data.sound = n.sound;
     try {
       await this._hass.callService("fledge", "notify", data);
       this._flash("Sent.");

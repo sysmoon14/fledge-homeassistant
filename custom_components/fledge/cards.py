@@ -15,6 +15,8 @@ model.rs); a command is what it sends on <base>/ui/command:
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
@@ -403,12 +405,13 @@ def sensor_names(sensors: Any, get: Any) -> list[str]:
 
 
 def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | None = None,
-         limits: Mapping[str, Any] | None = None) -> dict[str, Any]:
+         limits: Mapping[str, Any] | None = None, cameras: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """One device's card: a thermostat's, a media player's, a scene's, a
-    camera's, a select's, a cover's, an alarm's (with its settings from
-    `alarms`), or one light's (or switch's), which the thermostat dims or
-    switches straight away; a light group's with its own lights, from
-    `get`, to switch each. `limits`, by entity: where its ring stops."""
+    camera's (with its settings from `cameras`), a select's, a cover's, an
+    alarm's (with its settings from `alarms`), or one light's (or switch's),
+    which the thermostat dims or switches straight away; a light group's
+    with its own lights, from `get`, to switch each. `limits`, by entity:
+    where its ring stops."""
     domain = _domain(state.entity_id)
     own = (limits or {}).get(state.entity_id)
     if domain == "alarm_control_panel":
@@ -428,8 +431,12 @@ def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | No
     if domain == "media_player":
         return media(state, own)
     if domain in RUN or domain == "camera":
-        return {"kind": "action" if domain in RUN else "camera", "id": state.entity_id, "name": _name(state),
-                "icon": state.attributes.get("icon") or ""}
+        out = {"kind": "action" if domain in RUN else "camera", "id": state.entity_id, "name": _name(state),
+               "icon": state.attributes.get("icon") or ""}
+        # Its name over its picture, opened, unless left off (protocol 17).
+        if domain == "camera" and ((cameras or {}).get(state.entity_id) or {}).get("show_name") is False:
+            out["show_name"] = False
+        return out
     one = light(state, own)
     group = [light(s) for s in map(get, members(state)) if s is not None][:MEMBERS]
     return {"kind": "lights", "name": one["name"], "icon": one["icon"], "lights": [one], "members": group}
@@ -466,7 +473,8 @@ def named(card: dict[str, Any], name: str | None) -> dict[str, Any]:
 def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str | None = None,
           night: bool = False, names: Mapping[str, str] | None = None, thermostat: int = 0,
           alarms: Mapping[str, Any] | None = None, faces: Mapping[str, dict[str, Any]] | None = None,
-          limits: Mapping[str, Any] | None = None, unit: str | None = None) -> dict[str, Any]:
+          limits: Mapping[str, Any] | None = None, unit: str | None = None,
+          cameras: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The cards, a device each in the order chosen, each entity's state
     from `get` (None: unknown to Home Assistant, left out), and what the
     thermostat wakes to: `device`'s place among the cards, else "chooser"
@@ -489,7 +497,7 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
     if device in ids:
         woken = ids.index(device)
     names = names or {}
-    out: dict[str, Any] = {"cards": [faces[e] if e in faces else named(card(shown[e], get, alarms, limits), names.get(e)) for e in ids],
+    out: dict[str, Any] = {"cards": [faces[e] if e in faces else named(card(shown[e], get, alarms, limits, cameras), names.get(e)) for e in ids],
                            "wake": woken}
     # Among the cards shown: those Home Assistant doesn't know are left out.
     place = sum(1 for e in entities[:max(thermostat, 0)] if known(e))
@@ -638,3 +646,34 @@ class Tries:
     def passed(self) -> None:
         self.wrong = 0
         self.lock = self.FIRST
+
+
+def camera_settings(cameras: Mapping[str, Any] | None, entities: Sequence[str] | None = None) -> dict[str, dict[str, bool]]:
+    """Cameras' settings as kept: only a name left off, for cameras among
+    `entities` (all, if None)."""
+    return {e: {"show_name": False} for e, v in (cameras or {}).items()
+            if str(e).startswith("camera.") and isinstance(v, Mapping) and v.get("show_name") is False
+            and (entities is None or e in entities)}
+
+
+# A Settings PIN's digits, at least and at most.
+PIN_DIGITS = (4, 8)
+
+
+def pin_record(pin: str) -> dict[str, Any]:
+    """A Settings PIN as kept and sent: salted and hashed, never the PIN.
+    The Nest hashes what's entered the same way."""
+    if not pin.isdigit() or not PIN_DIGITS[0] <= len(pin) <= PIN_DIGITS[1] or not pin.isascii():
+        raise ValueError(f"A PIN is {PIN_DIGITS[0]} to {PIN_DIGITS[1]} digits")
+    salt = secrets.token_hex(16)
+    return {"salt": salt, "hash": hashlib.sha256((salt + pin).encode()).hexdigest(), "length": len(pin)}
+
+
+def settings_lock(record: Any) -> dict[str, Any] | None:
+    """What the Nest is sent of a kept PIN, or None if it isn't one."""
+    if not isinstance(record, Mapping):
+        return None
+    salt, digest, length = record.get("salt"), record.get("hash"), record.get("length")
+    if not (isinstance(salt, str) and isinstance(digest, str) and isinstance(length, int)):
+        return None
+    return {"salt": salt, "hash": digest, "length": length}

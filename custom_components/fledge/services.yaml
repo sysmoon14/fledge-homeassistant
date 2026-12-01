@@ -22,6 +22,14 @@ notify:
       selector:
         entity:
           domain: image
+    sound:
+      selector:
+        select:
+          options:
+            - chime
+            - click
+            - none
+          translation_key: sound
     timeout:
       default: 30
       selector:

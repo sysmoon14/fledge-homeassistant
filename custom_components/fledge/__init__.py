@@ -38,7 +38,7 @@ from homeassistant.util import dt as dt_util
 from . import art, cards, faces, focus, glance, panel, schedule
 from .feeds import Feeds
 from .config_flow import thermostats
-from .const import (DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
+from .const import (DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
                     CONF_SERIAL, CONF_WAKE, CONF_WAKE_DEVICE, TOPIC_PREFIX, WAKE_CHOOSER)
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +65,8 @@ NOTIFY_SCHEMA = vol.Schema({
     vol.Optional("camera"): cv.entity_domain("camera"),
     # A picture entity instead (a doorbell's last event, say): its picture.
     vol.Optional("image"): cv.entity_domain("image"),
+    # Its sound on the Nest (protocol 17); else the Nest's own choice.
+    vol.Optional("sound"): vol.In(SOUNDS),
     vol.Optional("timeout", default=30): vol.All(vol.Coerce(int), vol.Range(min=3, max=3600)),
     vol.Optional("tag"): cv.string,
     vol.Optional("thermostat"): vol.All(cv.ensure_list, [cv.string]),
@@ -376,7 +378,8 @@ class Thermostat:
         integration needs."""
         issue = f"outdated_{self.serial}"
         if self.protocol is not None and self.protocol >= needs(self.entities, self.entry.options.get(CONF_SHOW_THERMOSTAT, True),
-                                                                self.own_glance(), cards.limits_level(self.entry.options.get(CONF_LIMITS))):
+                                                                self.own_glance(), cards.limits_level(self.entry.options.get(CONF_LIMITS)),
+                                                                wants_lock(self.entry.options)):
             ir.async_delete_issue(self.hass, DOMAIN, issue)
         else:
             ir.async_create_issue(self.hass, DOMAIN, issue, is_fixable=False, severity=ir.IssueSeverity.WARNING,
@@ -563,13 +566,21 @@ class Thermostat:
                                 for face_id, face in self.faces.items()},
                              **({focus.FOCUS_ID: focus.card(self.focus, (options.get(CONF_NAMES) or {}).get(focus.FOCUS_ID))}
                                 if self.focus else {})},
-                             options.get(CONF_LIMITS), self.hass.config.units.temperature_unit)
+                             options.get(CONF_LIMITS), self.hass.config.units.temperature_unit,
+                            options.get(CONF_CAMERAS))
         far, near, idle = presence(options)
         shown["presence"] = {"far": far, "near": near}
         shown["card_idle"] = idle
         shown["dim_off"] = options.get(CONF_DIM_OFF, True)
         if options.get(CONF_SHOW_THERMOSTAT, True) is False:
             shown["show_thermostat"] = False
+        # Protocol 17: a notification's sound, and Settings locked or hidden.
+        if options.get(CONF_ALERT_SOUND, "chime") != "chime":
+            shown["alert_sound"] = options[CONF_ALERT_SOUND]
+        if lock := cards.settings_lock(options.get(CONF_SETTINGS_PIN)):
+            shown["settings_lock"] = lock
+        if options.get(CONF_SHOW_SETTINGS, True) is False:
+            shown["show_settings"] = False
         name = self.thermostat_name()
         if name:
             shown["thermostat_name"] = name
@@ -748,6 +759,8 @@ class Thermostat:
             await mqtt.async_publish(self.hass, topic, png)
         payload = {"id": tag, "title": data.get("title", ""), "message": data["message"], "icon": data.get("icon", ""),
                    "timeout": data.get("timeout", 30), "picture": picture}
+        if data.get("sound"):
+            payload["sound"] = data["sound"]
         now = time.monotonic()
         self.notifications = {t: until for t, until in self.notifications.items() if until > now}
         self.notifications[tag] = now + data.get("timeout", 30) + 30
