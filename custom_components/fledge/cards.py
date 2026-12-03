@@ -5,9 +5,12 @@ The cards are what nestlocal reads on <base>/set/ui (crates/nestlocal/src/ui/
 model.rs); a command is what it sends on <base>/ui/command:
 
     {"id": "light.x", "action": "on" | "off" | "brightness" | "color_temp" | "hue"
-                                | "temperature" | "volume" | "play_pause", "value": <number>}
+                                | "temperature" | "volume" | "play_pause" | "percentage", "value": <number>}
     {"id": "climate.x", "action": "preset" | "hvac_mode" | "fan_mode" | "swing_mode"
                                 | "swing_horizontal_mode", "option": "cool"}
+    {"id": "fan.x", "action": "direction", "option": "reverse"}
+    {"id": "fan.x", "action": "oscillate", "option": "on"}
+    {"id": "fan.x", "action": "preset", "option": "auto"}
     {"id": "media_player.x", "action": "source", "option": "HDMI 1"}
     {"id": "alarm_control_panel.x", "action": "arm", "mode": "away", "code": "1234", "force": false}
     {"id": "alarm_control_panel.x", "action": "disarm", "code": "1234"}
@@ -33,6 +36,7 @@ LIMITS: dict[str, dict[str, tuple[float, float]]] = {
     "media_player": {"volume": (0.0, 100.0)},
     "cover": {"position": (0.0, 100.0)},
     "light": {"brightness": (1.0, 100.0), "kelvin": (1000.0, 12000.0)},
+    "fan": {"percentage": (1.0, 100.0)},
 }
 
 
@@ -404,16 +408,136 @@ def sensor_names(sensors: Any, get: Any) -> list[str]:
     return [_name(s) if s is not None else e for s, e in zip(found, ids)][:4]
 
 
+# FanEntityFeature. One on-speed is only on/off; more than ten on-speeds is
+# a continuous percentage (Home Assistant's fan speed count, which includes
+# off, stops naming speeds past 11).
+SET_SPEED, OSCILLATE, DIRECTION, PRESET_MODE = 1, 2, 4, 8
+FAN_NAMED = {2: ("low", "high"), 3: ("low", "medium", "high")}
+FAN_MOST = 10
+# As many presets as an options card lists.
+FAN_PRESETS = 12
+FAN_WAYS = ("forward", "reverse")
+
+
+def _step(state: State) -> float:
+    """A fan's percentage_step; 1, a percent at a time, where it names none."""
+    step = _number(state.attributes.get("percentage_step"))
+    return step if step is not None and step > 0 else 1.0
+
+
+def _on_speeds(step: float) -> int:
+    """How many speeds a fan has, not counting off."""
+    return max(round(100 / step), 1)
+
+
+def _features(state: State | None) -> int:
+    """A fan's supported_features, or 0 when it isn't one we can read."""
+    found = 0 if state is None else state.attributes.get("supported_features") or 0
+    return int(found) if isinstance(found, int) and not isinstance(found, bool) else 0
+
+
+def _speedable(state: State | None) -> bool:
+    """Whether the ring sets a fan's speed: it can, and it has more than one."""
+    return bool(_features(state) & SET_SPEED) and _on_speeds(_step(state)) > 1
+
+
+def _presets(state: State) -> list[str]:
+    """A fan's preset modes, the ones its menu can choose."""
+    found = state.attributes.get("preset_modes") or []
+    if not isinstance(found, (list, tuple)):
+        return []
+    return [p for p in found if isinstance(p, str) and p and p != "none"][:FAN_PRESETS]
+
+
+def fan_speeds(step: float) -> list[dict[str, Any]] | None:
+    """The stops a stepped fan jumps, each its percentage and its word
+    (low, medium, high, or 1, 2, 3…), or None when the ring is a percentage
+    or the fan only switches. Home Assistant's names, by how many speeds
+    it has besides off."""
+    count = _on_speeds(step)
+    if count <= 1 or count > FAN_MOST:
+        return None
+    names = FAN_NAMED.get(count) or tuple(str(i) for i in range(1, count + 1))
+    return [{"value": (i * 100) // count, "label": name} for i, name in enumerate(names, start=1)]
+
+
+def _stop(percentage: float, speeds: Sequence[Mapping[str, Any]]) -> int:
+    """The stop `percentage` falls in: the first it doesn't pass."""
+    for stop in speeds:
+        if percentage <= stop["value"]:
+            return int(stop["value"])
+    return int(speeds[-1]["value"])
+
+
+def _offered(speeds: Sequence[Mapping[str, Any]], limits: Mapping[str, Any] | None) -> tuple[list[dict[str, Any]], bool]:
+    """The stops the ring offers, and whether its limits still apply. A
+    limit that meets no band would leave the ring nothing, so it doesn't."""
+    whole = [dict(stop) for stop in speeds]
+    if "percentage" not in (limits or {}):
+        return whole, True
+    low, high = held(1, 100, limits, "percentage")
+    previous = 0
+    kept = []
+    for stop in whole:
+        bottom, top = previous + 1, stop["value"]
+        if bottom <= high and top >= low:
+            kept.append(stop)
+        previous = top
+    return (kept, True) if kept else (whole, False)
+
+
+def fan(state: State, limits: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """A fan's card: on or off, and where it has speeds, the percentage
+    (null while off) and the stops it jumps. A continuous fan has the
+    percentage and no stops. Direction, oscillation and presets are on its
+    menu, where it has them. `limits`, its own: where the ring stops."""
+    on = state.state == "on"
+    features = _features(state)
+    speedable = _speedable(state)
+    speeds = fan_speeds(_step(state)) if speedable else None
+    shown, apply = _offered(speeds, limits) if speeds else (None, True)
+    percentage = None
+    raw = _number(state.attributes.get("percentage"))
+    # Off, and a fan that is on at 0, have no percentage: 0 is off.
+    if on and speedable and raw is not None and raw > 0:
+        percentage = _stop(raw, speeds) if speeds else min(max(round(raw), 1), 100)
+    out: dict[str, Any] = {
+        "kind": "fan", "id": state.entity_id, "name": _name(state), "icon": state.attributes.get("icon") or "",
+        "on": on, "speedable": speedable,
+    }
+    if speedable:
+        out["percentage"] = percentage
+        if shown:
+            out["speeds"] = shown
+        out.update(_ring_limits(1, 100, limits if apply else None, "percentage"))
+    attributes = state.attributes
+    if features & DIRECTION:
+        way = attributes.get("direction")
+        out["direction"] = way if way in FAN_WAYS else None
+    if features & OSCILLATE:
+        spinning = attributes.get("oscillating")
+        out["oscillating"] = spinning if isinstance(spinning, bool) else False
+    if features & PRESET_MODE:
+        presets = _presets(state)
+        if presets:
+            current = attributes.get("preset_mode")
+            out["presets"] = presets
+            out["preset"] = current if current in presets else None
+    return out
+
+
 def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | None = None,
          limits: Mapping[str, Any] | None = None, cameras: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """One device's card: a thermostat's, a media player's, a scene's, a
-    camera's (with its settings from `cameras`), a select's, a cover's, an
-    alarm's (with its settings from `alarms`), or one light's (or switch's),
-    which the thermostat dims or switches straight away; a light group's
-    with its own lights, from `get`, to switch each. `limits`, by entity:
-    where its ring stops."""
+    camera's (with its settings from `cameras`), a select's, a cover's, a
+    fan's, an alarm's (with its settings from `alarms`), or one light's (or
+    switch's), which the thermostat dims or switches straight away; a light
+    group's with its own lights, from `get`, to switch each. `limits`, by
+    entity: where its ring stops."""
     domain = _domain(state.entity_id)
     own = (limits or {}).get(state.entity_id)
+    if domain == "fan":
+        return fan(state, own)
     if domain == "alarm_control_panel":
         return alarm(state, get, (alarms or {}).get(state.entity_id))
     if domain in CHOICES:
@@ -529,6 +653,52 @@ class Call:
     data: dict[str, Any]
 
 
+def _fan_command(entity: str, what: Any, value: float, option: Any, state: State | None,
+                 limits: Mapping[str, Any] | None) -> Call | None:
+    """A fan's command: on, off, its percentage, or a menu row it has."""
+    if what == "off":
+        return Call("fan", "turn_off", entity, {})
+    if what == "on":
+        return Call("fan", "turn_on", entity, {})
+    features = _features(state)
+    if what == "direction" and features & DIRECTION and state is not None:
+        current = state.attributes.get("direction")
+        if option is None:
+            option = {"forward": "reverse", "reverse": "forward"}.get(current)
+        if option not in FAN_WAYS or option == current:
+            return None
+        return Call("fan", "set_direction", entity, {"direction": option})
+    if what == "oscillate" and features & OSCILLATE and state is not None:
+        spinning = state.attributes.get("oscillating")
+        if option in (True, "on", "true"):
+            wanted = True
+        elif option in (False, "off", "false"):
+            wanted = False
+        elif option is None and isinstance(spinning, bool):
+            wanted = not spinning
+        else:
+            return None
+        if spinning is wanted:
+            return None
+        return Call("fan", "oscillate", entity, {"oscillating": wanted})
+    if what == "preset" and features & PRESET_MODE and state is not None and isinstance(option, str):
+        if option not in _presets(state) or option == state.attributes.get("preset_mode"):
+            return None
+        return Call("fan", "set_preset_mode", entity, {"preset_mode": option})
+    if what != "percentage" or not 1 <= value <= 100 or not _speedable(state):
+        return None
+    speeds = fan_speeds(_step(state))
+    if speeds:
+        offered, apply = _offered(speeds, limits)
+        value = _stop(_within(value, 1, 100, limits if apply else None, "percentage"), offered)
+    else:
+        value = round(_within(value, 1, 100, limits, "percentage"))
+    current = _number(state.attributes.get("percentage"))
+    if state.state == "on" and current is not None and round(current) == value:
+        return None
+    return Call("fan", "set_percentage", entity, {"percentage": value})
+
+
 def command(payload: Mapping[str, Any], entities: Sequence[str],
             get: Callable[[str], State | None] = lambda _: None, limits: Mapping[str, Any] | None = None) -> Call | None:
     """What a command from the thermostat does, or None if it isn't one it
@@ -550,6 +720,8 @@ def command(payload: Mapping[str, Any], entities: Sequence[str],
         return None
     own = (limits or {}).get(entity)
     domain = _domain(entity)
+    if domain == "fan":
+        return _fan_command(entity, what, value, payload.get("option"), get(entity), own)
     if domain in SWITCHED:
         # A light goes through the light domain so integrations that act on
         # light.turn_on (Adaptive Lighting, for one) see the call.
