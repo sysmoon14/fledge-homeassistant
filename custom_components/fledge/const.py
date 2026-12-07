@@ -94,7 +94,8 @@ WAKE_THERMOSTAT = "thermostat"
 # The speaker playing, else after sunset a light that's on, else the chooser.
 WAKE_AUTO = "auto"
 
-# What can be a card: switched (and dimmed, a light), set, or turned up.
+# What can be a card: switched (and dimmed, a light), a fan (its own card,
+# on/off or a speed), set, or turned up.
 SWITCHED = ("light", "switch", "fan", "input_boolean")
 # Pressed, they run: the service each takes.
 RUN = {"scene": "turn_on", "script": "turn_on", "button": "press", "input_button": "press"}
@@ -131,6 +132,8 @@ PROTOCOL_FOCUS = 16
 PROTOCOL_LOCK = 17
 # Other rooms' temperatures as ticks on a climate card's dial.
 PROTOCOL_ROOMS = 18
+# A fan's own card: on/off, or its speed along the ring (cards.fan).
+PROTOCOL_FAN = 19
 
 
 def wants_lock(options: Any) -> bool:
@@ -154,7 +157,10 @@ def needs(entities, show_thermostat: bool = True, glance: bool = False, limits: 
     """The protocol a thermostat's build needs for these cards, for its
     own card hidden, for a glance of its own (`glance`), for rings with
     limits (`limits`: cards.limits_level), for protocol 17's settings
-    (`lock`: wants_lock), and for rooms on a dial (`rooms`: wants_rooms)."""
+    (`lock`: wants_lock), for rooms on a dial (`rooms`: wants_rooms), and
+    for a fan's own card."""
+    if any(str(e).startswith("fan.") for e in entities or []):
+        return PROTOCOL_FAN
     if rooms:
         return PROTOCOL_ROOMS
     if lock:

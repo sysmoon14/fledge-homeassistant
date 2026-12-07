@@ -43,6 +43,87 @@ def test_a_light_as_the_thermostat_lists_it():
     assert cards.light(faint)["brightness"] == 1, "on is at least 1%"
 
 
+def test_a_fan_has_its_own_card_and_its_speeds_are_home_assistant_s():
+    bath = State("fan.bath", "off", friendly_name="Bath")
+    assert cards.fan(bath) == {"kind": "fan", "id": "fan.bath", "name": "Bath", "icon": "",
+                               "on": False, "speedable": False}
+    one = State("fan.one", "on", supported_features=1, percentage_step=100, percentage=100)
+    assert cards.fan(one)["speedable"] is False and "speeds" not in cards.fan(one), "one speed is on/off"
+    dc = State("fan.dc", "on", friendly_name="DC", supported_features=1, percentage=40)
+    assert cards.fan(dc) == {"kind": "fan", "id": "fan.dc", "name": "DC", "icon": "", "on": True,
+                             "speedable": True, "percentage": 40}
+    assert cards.fan(State("fan.dc", "off", supported_features=1, percentage=40))["percentage"] is None
+    two = State("fan.two", "on", supported_features=1, percentage_step=50, percentage=40)
+    assert cards.fan(two)["speeds"] == [{"value": 50, "label": "low"}, {"value": 100, "label": "high"}]
+    assert cards.fan(two)["percentage"] == 50
+    ac = State("fan.ac", "on", friendly_name="AC", supported_features=1, percentage_step=100 / 3, percentage=50)
+    assert cards.fan(ac)["speeds"] == [{"value": 33, "label": "low"}, {"value": 66, "label": "medium"},
+                                       {"value": 100, "label": "high"}]
+    assert cards.fan(ac)["percentage"] == 66, "50 is medium"
+    four = State("fan.four", "off", supported_features=1, percentage_step=25)
+    assert [s["label"] for s in cards.fan(four)["speeds"]] == ["1", "2", "3", "4"]
+    assert [s["value"] for s in cards.fan(four)["speeds"]] == [25, 50, 75, 100]
+    assert cards.card(ac)["kind"] == "fan"
+    held = {"percentage": [40, 90]}
+    narrowed = cards.fan(ac, held)
+    assert [s["label"] for s in narrowed["speeds"]] == ["medium", "high"]
+    assert narrowed["percentage_limits"] == [40, 90]
+    assert cards.limit_settings({"fan.ac": {"percentage": [40, 90], "brightness": [1, 2]}}) == \
+        {"fan.ac": {"percentage": [40, 90]}}
+
+    off = State("fan.ac", "off", supported_features=1, percentage_step=100 / 3, percentage=66)
+    states = {"fan.ac": off, "fan.bath": bath, "fan.dc": dc}
+    command = lambda payload, extra=None: cards.command(payload, list(states), states.get, extra)
+    assert command({"id": "fan.ac", "action": "percentage", "value": 34}) == \
+        cards.Call("fan", "set_percentage", "fan.ac", {"percentage": 66})
+    assert command({"id": "fan.ac", "action": "percentage", "value": 67}).data == {"percentage": 100}
+    assert command({"id": "fan.ac", "action": "on"}) == cards.Call("fan", "turn_on", "fan.ac", {})
+    assert command({"id": "fan.ac", "action": "off"}) == cards.Call("fan", "turn_off", "fan.ac", {})
+    assert command({"id": "fan.bath", "action": "percentage", "value": 50}) is None, "an on/off fan has no speed"
+    assert command({"id": "fan.ac", "action": "brightness", "value": 50}) is None
+    assert command({"id": "fan.dc", "action": "percentage", "value": 40}) is None, "already there"
+    assert command({"id": "fan.ac", "action": "percentage", "value": 20}, {"fan.ac": held}).data == \
+        {"percentage": 66}, "below the limit, the first stop it still has"
+    assert command({"id": "fan.ac", "action": "percentage", "value": 100}, {"fan.ac": held}).data == {"percentage": 100}
+    states["fan.ac"] = State("fan.ac", "on", supported_features=1, percentage_step=100 / 3, percentage=66)
+    assert command({"id": "fan.ac", "action": "percentage", "value": 66}) is None
+    assert command({"id": "fan.ac", "action": "percentage", "value": 34}) is None, "34 is the medium it's already on"
+    from custom_components.fledge.const import needs
+    assert needs(["fan.bath"]) == 19 and needs(["fan.bath", "fledge_focus.focus"], rooms=True) == 19
+
+
+def test_a_fan_s_menu_is_its_direction_oscillation_and_presets():
+    # Direction 4, oscillate 2, presets 8, on top of a speed.
+    desk = State("fan.desk", "on", friendly_name="Desk", supported_features=1 | 2 | 4 | 8, percentage=40,
+                 direction="forward", oscillating=False, preset_modes=["auto", "sleep", "", "none", 3],
+                 preset_mode="sleep")
+    card = cards.fan(desk)
+    assert card["direction"] == "forward" and card["oscillating"] is False
+    assert card["presets"] == ["auto", "sleep"] and card["preset"] == "sleep"
+    plain = cards.fan(State("fan.desk", "on", supported_features=1, percentage=40))
+    assert "direction" not in plain and "oscillating" not in plain and "presets" not in plain
+    lost = cards.fan(State("fan.desk", "on", supported_features=4 | 2 | 8, direction="sideways", preset_modes=["auto"]))
+    assert lost["direction"] is None and lost["oscillating"] is False and lost["preset"] is None
+
+    states = {"fan.desk": desk, "fan.bath": State("fan.bath", "on", supported_features=1, percentage=40)}
+    command = lambda payload: cards.command(payload, list(states), states.get)
+    assert command({"id": "fan.desk", "action": "direction", "option": "reverse"}) == \
+        cards.Call("fan", "set_direction", "fan.desk", {"direction": "reverse"})
+    assert command({"id": "fan.desk", "action": "direction"}) == \
+        cards.Call("fan", "set_direction", "fan.desk", {"direction": "reverse"}), "no option: the other way"
+    assert command({"id": "fan.desk", "action": "direction", "option": "forward"}) is None, "already forward"
+    assert command({"id": "fan.desk", "action": "direction", "option": "sideways"}) is None
+    assert command({"id": "fan.desk", "action": "oscillate", "option": "on"}) == \
+        cards.Call("fan", "oscillate", "fan.desk", {"oscillating": True})
+    assert command({"id": "fan.desk", "action": "oscillate"}) == \
+        cards.Call("fan", "oscillate", "fan.desk", {"oscillating": True}), "no option: the other way"
+    assert command({"id": "fan.desk", "action": "preset", "option": "auto"}) == \
+        cards.Call("fan", "set_preset_mode", "fan.desk", {"preset_mode": "auto"})
+    assert command({"id": "fan.desk", "action": "preset", "option": "sleep"}) is None, "already that preset"
+    assert command({"id": "fan.desk", "action": "preset", "option": "turbo"}) is None, "only its own presets"
+    assert command({"id": "fan.bath", "action": "direction", "option": "reverse"}) is None
+
+
 def test_each_device_is_a_card_in_the_order_chosen():
     states = {"switch.fan": State("switch.fan", "off", friendly_name="Fan"),
               "light.lamp": State("light.lamp", "on", friendly_name="Lamp", brightness=255,

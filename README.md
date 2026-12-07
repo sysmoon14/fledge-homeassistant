@@ -28,7 +28,8 @@ Open, a press shows its options and a long press does its main action:
 | Card | Press | Turn | Long press | Its options |
 |-|-|-|-|-|
 | **Light** | its dimmer | brightness | on / off | on / off, **warmth** and **colour** dials where it has them, and a group's **each light** |
-| **Switch, fan** | its switch | | on / off | |
+| **Switch** | its switch | | on / off | |
+| **Fan** | its speed, or its switch | the percentage, or low, medium, high where it has speeds | on / off | on / off, and **direction**, **oscillate** and **presets** where it has them |
 | **Other thermostat** | its target | the temperature, as the Nest sets its own | | its presets: eco, away… |
 | **Speaker** | its volume | the volume | play / pause | play / pause, previous, next, and its source (input) where it has them; album art and progress on the card |
 | **Option (select)** | its options | through them | | e.g. the Nest's hot water boost |
@@ -51,9 +52,18 @@ is never stored. In Fledge's panel, name each mode for the Nest (or copy the
 names from an Alarmo card) and say how long the code is, so the last digit
 sends it. Alarm cards need the thermostat on Fledge v0.7.0 or later.
 
+A fan that can set a speed turns through it: a continuous fan by the percent,
+a fan with a few speeds by the same words Home Assistant uses (low, medium,
+high, or 1, 2, 3). Turning past the bottom switches it off. A press opens
+its menu: direction (forward or reverse), oscillate, and presets such as
+auto or sleep, each only where the fan has it. A fan that only
+switches on and off has no speed on the ring. Fan cards need a thermostat
+build that has them; until then the Nest leaves the card out and a repair
+asks for the update.
+
 **Ring limits.** Any card with a ring can have a lowest and highest (a
 thermostat's temperature, the Nest's own card included, a speaker's volume, a
-cover's position, a light's brightness and warmth), set on its card in the panel. The ring's ends become
+cover's position, a light's brightness and warmth, a fan's speed), set on its card in the panel. The ring's ends become
 the limits and the card says *At your limit* there; Home Assistant itself can
 still set anything. Each end can be firm, or **pushed past**: a turn stops at
 the limit, and a fresh turn after letting go goes through on its sixth click,
@@ -356,8 +366,10 @@ only over MQTT:
 
 ## What the thermostat may do
 
-Only to the devices chosen here, and only: switch a light, switch or fan on or
-off; set a light's brightness, warmth or colour; set a thermostat's temperature;
+Only to the devices chosen here, and only: switch a light or a switch on or
+off; turn a fan on or off and set its percentage, and where it has them its
+direction, oscillation or preset;
+set a light's brightness, warmth or colour; set a thermostat's temperature;
 set a media player's volume, play or pause it, and switch it to one of its own sources; run a scene, script or
 button; take a camera's picture. Anything else it asks for is refused and
 logged. A notification's answer only fires an event, for your automations.

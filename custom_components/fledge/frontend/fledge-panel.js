@@ -21,7 +21,8 @@ const KINDS = {
 // What the ring does on each kind of card.
 const RING = {
   light: [["Turn", "Brightness"], ["Hold", "On / off"], ["Press", "Its menu: on / off, warmth and colour where it has them"]],
-  switch: [["Hold", "On / off"], ["Press", "Its menu"]], fan: [["Hold", "On / off"], ["Press", "Its menu"]], input_boolean: [["Hold", "On / off"], ["Press", "Its menu"]],
+  switch: [["Hold", "On / off"], ["Press", "Its menu"]], input_boolean: [["Hold", "On / off"], ["Press", "Its menu"]],
+  fan: [["Turn", "Speed, where it has one"], ["Hold", "On / off"], ["Press", "Its menu: on / off, and direction, oscillate and presets where it has them"]],
   climate: [["Turn", "Target temperature"], ["Press", "Its menu: mode, and presets, fan and swing where it has them"]],
   media_player: [["Turn", "Volume"], ["Hold", "Play / pause"], ["Press", "Its menu: play / pause, next and previous"], ["Behind the dial", "Album art"]],
   scene: [["Press", "Opens it: press again for Run"], ["Hold, open", "Runs it"]], script: [["Press", "Opens it: press again for Run"], ["Hold, open", "Runs it"]],
@@ -40,6 +41,7 @@ const LIMITS = {
   cover: [["position", "Position", "%", () => [0, 100], 1]],
   light: [["brightness", "Brightness", "%", () => [1, 100], 1],
     ["kelvin", "Warmth", "K", (a) => [a.min_color_temp_kelvin, a.max_color_temp_kelvin], 50]],
+  fan: [["percentage", "Speed", "%", () => [1, 100], 1]],
 };
 // An alarm's modes, in the ring's order, with Home Assistant's names (cards.py ALARM_MODES).
 const ALARM_MODES = [["home", "Home"], ["away", "Away"], ["night", "Night"], ["vacation", "Vacation"], ["custom_bypass", "Custom"]];
@@ -246,7 +248,7 @@ const domainOf = (id) => id.split(".")[0];
 const N = {
   WHITE: [255, 255, 255], GREY: [168, 173, 181], DIM: [92, 96, 104], BLACK: [0, 0, 0], HEAT: [241, 90, 0],
   COOL: [26, 111, 216], MEDIA: [63, 209, 195], AMBER: [246, 136, 0], NOW: [255, 246, 214], ACTION: [255, 196, 87],
-  COVER: [120, 170, 255], ECO: [76, 175, 80], WARM: [255, 169, 87], TRACK: [34, 34, 37], FACE: [0, 0, 0],
+  COVER: [120, 170, 255], FAN: [126, 196, 220], ECO: [76, 175, 80], WARM: [255, 169, 87], TRACK: [34, 34, 37], FACE: [0, 0, 0],
   COOL_GLOW: [20, 160, 255], SOFT: [255, 225, 205], UNDER: [163, 173, 184],
 };
 // paint::fade_edge: the face's glow darkens to black from radius 150 to 226
@@ -724,6 +726,28 @@ const FACES = {
     f.label(232, card.name, N.GREY);
     f.text(240, 292, card.current ?? "—", 40, { max: 330 });
     f.line(334, "Press to choose", N.GREY);
+  },
+  fan(f, card) {
+    const on = card.on;
+    const accent = on ? N.FAN : N.GREY;
+    const value = card.speedable ? card.percentage : null;
+    const stop = value != null && card.speeds ? card.speeds.find((s) => value <= s.value) : null;
+    const word = (on && card.preset) || (stop && stop.label) || "";
+    const notes = [on ? "Hold to turn off" : "Hold to turn on"];
+    if (card.direction === "forward" || card.direction === "reverse") notes.push(capitalise(card.direction));
+    if (card.oscillating) notes.push("Oscillating");
+    f.face(N.BLACK);
+    if (value == null) f.ring(() => ({ c: on && !card.speedable ? accent : N.DIM, shape: "short" }));
+    else {
+      const top = tickAt(alongRing(value, card.percentage_limits));
+      f.ring((i) => (i === top ? { c: N.WHITE, shape: "long" } : { c: i <= top ? accent : N.DIM, shape: "short" }));
+    }
+    f.icon(card.icon || "mdi:fan", 240, 98, 40, accent);
+    f.label(150, card.name, accent);
+    f.line(366, notes.join(" · "), N.GREY);
+    if (word) f.text(240, NUMBER - 8, capitalise(word), 64);
+    else if (value != null) f.big(value, false, "%");
+    else f.text(240, NUMBER - 12, on ? "On" : "Off", 80);
   },
   cover(f, card) {
     const open = card.state === "open" || card.state === "opening";
@@ -1918,7 +1942,8 @@ class FledgePanel extends HTMLElement {
   _limitSettings(id, domain, a = this._hass.states[id]?.attributes || {}) {
     const kinds = (LIMITS[domain] || []).filter(([, , , range]) => range(a).every((v) => typeof v === "number"))
       .filter(([what]) => domain !== "light" || what !== "brightness" || this._preview.cards[id]?.lights?.[0]?.dimmable)
-      .filter(([what]) => domain !== "cover" || this._preview.cards[id]?.positionable);
+      .filter(([what]) => domain !== "cover" || this._preview.cards[id]?.positionable)
+      .filter(([what]) => domain !== "fan" || this._preview.cards[id]?.speedable);
     if (!kinds.length) return "";
     const limits = this._draft.limits[id] || {};
     const rows = kinds.map(([what, label, unit, range, step]) => {
