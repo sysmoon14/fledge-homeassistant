@@ -66,7 +66,7 @@ def test_a_fan_has_its_own_card_and_its_speeds_are_home_assistant_s():
     assert cards.card(ac)["kind"] == "fan"
     held = {"percentage": [40, 90]}
     narrowed = cards.fan(ac, held)
-    assert [s["label"] for s in narrowed["speeds"]] == ["medium", "high"]
+    assert [s["label"] for s in narrowed["speeds"]] == ["medium"], "high is past its highest"
     assert narrowed["percentage_limits"] == [40, 90]
     assert cards.limit_settings({"fan.ac": {"percentage": [40, 90], "brightness": [1, 2]}}) == \
         {"fan.ac": {"percentage": [40, 90]}}
@@ -81,15 +81,18 @@ def test_a_fan_has_its_own_card_and_its_speeds_are_home_assistant_s():
     assert command({"id": "fan.ac", "action": "off"}) == cards.Call("fan", "turn_off", "fan.ac", {})
     assert command({"id": "fan.bath", "action": "percentage", "value": 50}) is None, "an on/off fan has no speed"
     assert command({"id": "fan.ac", "action": "brightness", "value": 50}) is None
-    assert command({"id": "fan.dc", "action": "percentage", "value": 40}) is None, "already there"
+    assert command({"id": "fan.dc", "action": "percentage", "value": 40}).data == {"percentage": 40}, \
+        "sent though it says so already: turned up and straight back, its report may be an old one"
     assert command({"id": "fan.ac", "action": "percentage", "value": 20}, {"fan.ac": held}).data == \
         {"percentage": 66}, "below the limit, the first stop it still has"
-    assert command({"id": "fan.ac", "action": "percentage", "value": 100}, {"fan.ac": held}).data == {"percentage": 100}
+    assert command({"id": "fan.ac", "action": "percentage", "value": 100}, {"fan.ac": held}).data == {"percentage": 66}
     states["fan.ac"] = State("fan.ac", "on", supported_features=1, percentage_step=100 / 3, percentage=66)
-    assert command({"id": "fan.ac", "action": "percentage", "value": 66}) is None
-    assert command({"id": "fan.ac", "action": "percentage", "value": 34}) is None, "34 is the medium it's already on"
+    assert command({"id": "fan.ac", "action": "percentage", "value": 34}).data == {"percentage": 66}, "34 is medium"
+    # A Nest whose build has no fan card: a switch, as before.
+    old = cards.cards(["fan.ac"], states.get, fans=False)["cards"][0]
+    assert old["kind"] == "lights" and old["lights"][0]["id"] == "fan.ac" and old["lights"][0]["on"]
     from custom_components.fledge.const import needs
-    assert needs(["fan.bath"]) == 19 and needs(["fan.bath", "fledge_focus.focus"], rooms=True) == 19
+    assert needs(["fan.bath"]) == needs(["switch.bath"]), "nothing to update for"
 
 
 def test_a_fan_s_menu_is_its_direction_oscillation_and_presets():
@@ -111,7 +114,7 @@ def test_a_fan_s_menu_is_its_direction_oscillation_and_presets():
         cards.Call("fan", "set_direction", "fan.desk", {"direction": "reverse"})
     assert command({"id": "fan.desk", "action": "direction"}) == \
         cards.Call("fan", "set_direction", "fan.desk", {"direction": "reverse"}), "no option: the other way"
-    assert command({"id": "fan.desk", "action": "direction", "option": "forward"}) is None, "already forward"
+    assert command({"id": "fan.desk", "action": "direction", "option": "forward"}).data == {"direction": "forward"}
     assert command({"id": "fan.desk", "action": "direction", "option": "sideways"}) is None
     assert command({"id": "fan.desk", "action": "oscillate", "option": "on"}) == \
         cards.Call("fan", "oscillate", "fan.desk", {"oscillating": True})
@@ -119,7 +122,7 @@ def test_a_fan_s_menu_is_its_direction_oscillation_and_presets():
         cards.Call("fan", "oscillate", "fan.desk", {"oscillating": True}), "no option: the other way"
     assert command({"id": "fan.desk", "action": "preset", "option": "auto"}) == \
         cards.Call("fan", "set_preset_mode", "fan.desk", {"preset_mode": "auto"})
-    assert command({"id": "fan.desk", "action": "preset", "option": "sleep"}) is None, "already that preset"
+    assert command({"id": "fan.desk", "action": "preset", "option": "sleep"}).data == {"preset_mode": "sleep"}
     assert command({"id": "fan.desk", "action": "preset", "option": "turbo"}) is None, "only its own presets"
     assert command({"id": "fan.bath", "action": "direction", "option": "reverse"}) is None
 

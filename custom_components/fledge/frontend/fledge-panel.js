@@ -544,25 +544,20 @@ function climateRing(f, card, target) {
 // from every mark placed before them, moving the way their value lies (a
 // tie, away from the range between target and now). A room off the dial is
 // an arrow just past that end.
-function roomTicks(f, card, target) {
+function roomPlaces(f, card, target) {
   const rooms = (card.rooms || []).filter((r) => typeof r.current === "number");
-  if (!rooms.length) return;
   const span = Math.max(card.max - card.min, 0.5);
   const tickOf = (t) => tickAt((t - card.min) / span);
   const taken = [];
   const set = target != null && card.mode !== "off";
   if (set) taken.push({ tick: tickOf(target), temp: target, kind: "target" });
   if (card.current != null) taken.push({ tick: tickOf(card.current), temp: card.current, kind: "now" });
-  const blocked = (t) => t < 0 || t > TICKS - 1 || taken.some((m) => Math.abs(m.tick - t) < 2);
-  const marks = [];
+  const blocked = (t) => t < 0 || t > TICKS - 1 || taken.some((m) => Math.abs(m.tick - t) < (f.fledge && m.kind === "target" ? 3 : 2));
+  const places = [];
   for (const r of [...rooms].sort((a, b) => a.current - b.current)) {
     const out = r.current < card.min ? -1 : r.current > card.max ? 1 : 0;
     if (out) {
-      const at = out < 0 ? -1 : TICKS;
-      const [tx, ty] = onCircle(tickAngle(at + out * 2.5), 206);
-      const [ax, ay] = onCircle(tickAngle(at), 196);
-      const [bx, by] = onCircle(tickAngle(at), 216);
-      marks.push(`<polygon points="${[tx, ty, ax, ay, bx, by].map(r1).join(",")}" fill="${r.colour}" stroke="rgba(0,0,0,.85)" stroke-width="2" stroke-linejoin="round"/>`);
+      places.push({ out, colour: r.colour });
       continue;
     }
     let tick = tickOf(r.current);
@@ -572,11 +567,28 @@ function roomTicks(f, card, target) {
         : near.kind === "target" ? ((card.current ?? target) <= target ? 1 : -1)
         : near.kind === "now" && set ? (target >= card.current ? -1 : 1) : 1;
       let found = null;
-      for (let d = 1; d <= 12 && found === null; d++) if (!blocked(tick + side * d)) found = tick + side * d;
-      for (let d = 1; d <= 12 && found === null; d++) if (!blocked(tick - side * d)) found = tick - side * d;
+      for (let d = 1; d <= 4 && found === null; d++) if (!blocked(tick + side * d)) found = tick + side * d;
+      for (let d = 1; d <= 4 && found === null; d++) if (!blocked(tick - side * d)) found = tick - side * d;
       if (found !== null) tick = found;
     }
     taken.push({ tick, temp: r.current });
+    places.push({ tick, colour: r.colour });
+  }
+  return places;
+}
+
+function roomTicks(f, card, target) {
+  const marks = [];
+  for (const r of roomPlaces(f, card, target)) {
+    const { out, tick } = r;
+    if (out) {
+      const at = out < 0 ? -1 : TICKS;
+      const [tx, ty] = onCircle(tickAngle(at + out * 2.5), 206);
+      const [ax, ay] = onCircle(tickAngle(at), 196);
+      const [bx, by] = onCircle(tickAngle(at), 216);
+      marks.push(`<polygon points="${[tx, ty, ax, ay, bx, by].map(r1).join(",")}" fill="${r.colour}" stroke="rgba(0,0,0,.85)" stroke-width="2" stroke-linejoin="round"/>`);
+      continue;
+    }
     const [inner, outer] = f.fledge ? [197, 227] : [171, 233];
     const [x1, y1] = onCircle(tickAngle(tick), inner).map(r1);
     const [x2, y2] = onCircle(tickAngle(tick), outer).map(r1);
@@ -586,16 +598,32 @@ function roomTicks(f, card, target) {
   f.svg.push(marks.join(""));
 }
 
+// Whether the rooms' names go one under another: in one row they'd run
+// into the ring (screens.rs rooms_stack).
+function roomsStack(rooms) {
+  rooms = (rooms || []).filter((r) => typeof r.current === "number");
+  return rooms.length > 1 && rooms.reduce((s, r) => s + 19 + estimate(r.name, 20, 0) * 0.9, 20 * (rooms.length - 1)) > 256;
+}
+
 // The rooms' names under the number, each after a dot in its tick's colour.
 function roomLegend(f, rooms, y, c) {
   rooms = (rooms || []).filter((r) => typeof r.current === "number");
   if (!rooms.length) return;
-  const widths = rooms.map((r) => 15 + estimate(r.name, 20, 0));
-  const gap = 22;
+  const widths = rooms.map((r) => 19 + estimate(r.name, 20, 0));
+  const gap = 20;
+  const dot = (x, y, r) => f.svg.push(`<circle cx="${r1(x + 6)}" cy="${y - 7}" r="7" fill="rgba(0,0,0,.85)"/>`,
+    `<circle cx="${r1(x + 6)}" cy="${y - 7}" r="5.5" fill="${r.colour}"/>`);
+  if (roomsStack(rooms)) {
+    const left = 240 - Math.min(209, Math.max(...widths)) / 2;
+    rooms.forEach((r, k) => {
+      dot(left, 331 + 25 * k, r);
+      f.text(left + 19, 331 + 25 * k, r.name, 20, { anchor: "start", c, max: 190 });
+    });
+    return;
+  }
   let x = 240 - (widths.reduce((s, w) => s + w, 0) + gap * (rooms.length - 1)) / 2;
   rooms.forEach((r, k) => {
-    f.svg.push(`<circle cx="${r1(x + 6)}" cy="${y - 7}" r="7" fill="rgba(0,0,0,.85)"/>`,
-      `<circle cx="${r1(x + 6)}" cy="${y - 7}" r="5.5" fill="${r.colour}"/>`);
+    dot(x, y, r);
     f.text(x + 19, y, r.name, 20, { anchor: "start", c, max: 140 });
     x += widths[k] + gap;
   });
@@ -608,9 +636,12 @@ function nowPlace(f, card, target) {
   if (now == null || target == null || Math.abs(now - target) < (card.step || 0.5) / 2) return null;
   const tick = tickAt((now - card.min) / Math.max(card.max - card.min, 0.5));
   const away = target < now ? 1 : -1;
-  const [x, y] = onCircle(tickAngle(tick) + away * 9, f.fledge ? 178 : 212);
   const centre = tick + away * 4.5;
-  return { x, y, gap: [Math.round(centre - 5), Math.round(centre + 5)] };
+  const gap = [Math.round(centre - 5), Math.round(centre + 5)];
+  // Further in, off the ticks, where a room's tick would run through it.
+  const inside = !f.fledge && roomPlaces(f, card, target).some((r) => r.tick >= gap[0] && r.tick <= gap[1]);
+  const [x, y] = onCircle(tickAngle(tick) + away * 9, f.fledge ? 178 : inside ? 150 : 212);
+  return { x, y, gap: inside ? null : gap };
 }
 
 function nowLabel(f, card, place) {
@@ -670,7 +701,9 @@ const FACES = {
     if (target == null || card.mode === "off") f.text(240, 300, "OFF", 96, { kind: "digits" });
     const now = card.current != null ? `${card.current.toFixed(1)}° now` : "";
     const state = card.action || String(card.mode || "").replace(/_/g, " ");
-    f.line(366, [now, state].filter(Boolean).join(" · "), active ? N.SOFT : N.GREY);
+    const stacked = target != null && card.mode !== "off" && roomsStack(card.rooms);
+    f.line(stacked ? 360 + 25 * ((card.rooms || []).filter((r) => typeof r.current === "number").length - 1) : 366,
+      [now, state].filter(Boolean).join(" · "), active ? N.SOFT : N.GREY);
     climateRing(f, card, target);
     if (target != null && card.mode !== "off") roomLegend(f, card.rooms, 336, active ? N.SOFT : N.GREY);
   },
@@ -732,20 +765,16 @@ const FACES = {
     const accent = on ? N.FAN : N.GREY;
     const value = card.speedable ? card.percentage : null;
     const stop = value != null && card.speeds ? card.speeds.find((s) => value <= s.value) : null;
-    const word = (on && card.preset) || (stop && stop.label) || "";
-    const notes = [on ? "Hold to turn off" : "Hold to turn on"];
-    if (card.direction === "forward" || card.direction === "reverse") notes.push(capitalise(card.direction));
-    if (card.oscillating) notes.push("Oscillating");
+    const word = stop ? stop.label : "";
     f.face(N.BLACK);
-    if (value == null) f.ring(() => ({ c: on && !card.speedable ? accent : N.DIM, shape: "short" }));
+    if (value == null) f.ring(() => ({ c: on ? accent : N.DIM, shape: "short" }));
     else {
       const top = tickAt(alongRing(value, card.percentage_limits));
       f.ring((i) => (i === top ? { c: N.WHITE, shape: "long" } : { c: i <= top ? accent : N.DIM, shape: "short" }));
     }
     f.icon(card.icon || "mdi:fan", 240, 98, 40, accent);
     f.label(150, card.name, accent);
-    f.line(366, notes.join(" · "), N.GREY);
-    if (word) f.text(240, NUMBER - 8, capitalise(word), 64);
+    if (word) f.text(240, NUMBER - 12, capitalise(word), 64);
     else if (value != null) f.big(value, false, "%");
     else f.text(240, NUMBER - 12, on ? "On" : "Off", 80);
   },
@@ -829,7 +858,7 @@ const FACES = {
       // Under the number, where Until doesn't need the row.
       else roomLegend(f, card.rooms, 343, soft);
     }
-    if (!off && nest.boost) f.line(392, `Hot water boost · ${nest.boost} min`, soft);
+    if (!off && nest.boost) f.line(!nest.eco && !nest.next && roomsStack(card.rooms) ? 410 : 392, `Hot water boost · ${nest.boost} min`, soft);
     if (off) {
       climateRing(f, card, null);
       return;

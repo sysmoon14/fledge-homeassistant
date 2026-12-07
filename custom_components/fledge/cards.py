@@ -470,19 +470,13 @@ def _stop(percentage: float, speeds: Sequence[Mapping[str, Any]]) -> int:
 
 
 def _offered(speeds: Sequence[Mapping[str, Any]], limits: Mapping[str, Any] | None) -> tuple[list[dict[str, Any]], bool]:
-    """The stops the ring offers, and whether its limits still apply. A
-    limit that meets no band would leave the ring nothing, so it doesn't."""
+    """The stops the ring offers, those within its limits, and whether the
+    limits apply: ones no stop is within would leave the ring nothing."""
     whole = [dict(stop) for stop in speeds]
     if "percentage" not in (limits or {}):
         return whole, True
     low, high = held(1, 100, limits, "percentage")
-    previous = 0
-    kept = []
-    for stop in whole:
-        bottom, top = previous + 1, stop["value"]
-        if bottom <= high and top >= low:
-            kept.append(stop)
-        previous = top
+    kept = [stop for stop in whole if low <= stop["value"] <= high]
     return (kept, True) if kept else (whole, False)
 
 
@@ -527,16 +521,18 @@ def fan(state: State, limits: Mapping[str, Any] | None = None) -> dict[str, Any]
 
 
 def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | None = None,
-         limits: Mapping[str, Any] | None = None, cameras: Mapping[str, Any] | None = None) -> dict[str, Any]:
+         limits: Mapping[str, Any] | None = None, cameras: Mapping[str, Any] | None = None,
+         fans: bool = True) -> dict[str, Any]:
     """One device's card: a thermostat's, a media player's, a scene's, a
     camera's (with its settings from `cameras`), a select's, a cover's, a
     fan's, an alarm's (with its settings from `alarms`), or one light's (or
     switch's), which the thermostat dims or switches straight away; a light
     group's with its own lights, from `get`, to switch each. `limits`, by
-    entity: where its ring stops."""
+    entity: where its ring stops. `fans` False, for a Nest whose build has
+    no fan card (before protocol 19): a fan is a switch's card, as it was."""
     domain = _domain(state.entity_id)
     own = (limits or {}).get(state.entity_id)
-    if domain == "fan":
+    if domain == "fan" and fans:
         return fan(state, own)
     if domain == "alarm_control_panel":
         return alarm(state, get, (alarms or {}).get(state.entity_id))
@@ -598,7 +594,8 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
           night: bool = False, names: Mapping[str, str] | None = None, thermostat: int = 0,
           alarms: Mapping[str, Any] | None = None, faces: Mapping[str, dict[str, Any]] | None = None,
           limits: Mapping[str, Any] | None = None, unit: str | None = None,
-          cameras: Mapping[str, Any] | None = None, rooms_of: Mapping[str, Any] | None = None) -> dict[str, Any]:
+          cameras: Mapping[str, Any] | None = None, rooms_of: Mapping[str, Any] | None = None,
+          fans: bool = True) -> dict[str, Any]:
     """The cards, a device each in the order chosen, each entity's state
     from `get` (None: unknown to Home Assistant, left out), and what the
     thermostat wakes to: `device`'s place among the cards, else "chooser"
@@ -623,7 +620,7 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
     names = names or {}
     rooms_of = rooms_of or {}
     out: dict[str, Any] = {"cards": [faces[e] if e in faces else
-                                     with_rooms(named(card(shown[e], get, alarms, limits, cameras), names.get(e)), rooms_of.get(e), get, unit)
+                                     with_rooms(named(card(shown[e], get, alarms, limits, cameras, fans), names.get(e)), rooms_of.get(e), get, unit)
                                      for e in ids],
                            "wake": woken}
     # Among the cards shown: those Home Assistant doesn't know are left out.
@@ -655,7 +652,9 @@ class Call:
 
 def _fan_command(entity: str, what: Any, value: float, option: Any, state: State | None,
                  limits: Mapping[str, Any] | None) -> Call | None:
-    """A fan's command: on, off, its percentage, or a menu row it has."""
+    """A fan's command: on, off, its percentage, or a menu row it has. One
+    for what Home Assistant already says goes through all the same: the
+    fan's report of the command before it may not be in yet."""
     if what == "off":
         return Call("fan", "turn_off", entity, {})
     if what == "on":
@@ -665,7 +664,7 @@ def _fan_command(entity: str, what: Any, value: float, option: Any, state: State
         current = state.attributes.get("direction")
         if option is None:
             option = {"forward": "reverse", "reverse": "forward"}.get(current)
-        if option not in FAN_WAYS or option == current:
+        if option not in FAN_WAYS:
             return None
         return Call("fan", "set_direction", entity, {"direction": option})
     if what == "oscillate" and features & OSCILLATE and state is not None:
@@ -678,11 +677,9 @@ def _fan_command(entity: str, what: Any, value: float, option: Any, state: State
             wanted = not spinning
         else:
             return None
-        if spinning is wanted:
-            return None
         return Call("fan", "oscillate", entity, {"oscillating": wanted})
     if what == "preset" and features & PRESET_MODE and state is not None and isinstance(option, str):
-        if option not in _presets(state) or option == state.attributes.get("preset_mode"):
+        if option not in _presets(state):
             return None
         return Call("fan", "set_preset_mode", entity, {"preset_mode": option})
     if what != "percentage" or not 1 <= value <= 100 or not _speedable(state):
@@ -693,9 +690,6 @@ def _fan_command(entity: str, what: Any, value: float, option: Any, state: State
         value = _stop(_within(value, 1, 100, limits if apply else None, "percentage"), offered)
     else:
         value = round(_within(value, 1, 100, limits, "percentage"))
-    current = _number(state.attributes.get("percentage"))
-    if state.state == "on" and current is not None and round(current) == value:
-        return None
     return Call("fan", "set_percentage", entity, {"percentage": value})
 
 

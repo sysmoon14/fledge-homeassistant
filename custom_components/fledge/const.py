@@ -157,10 +157,8 @@ def needs(entities, show_thermostat: bool = True, glance: bool = False, limits: 
     """The protocol a thermostat's build needs for these cards, for its
     own card hidden, for a glance of its own (`glance`), for rings with
     limits (`limits`: cards.limits_level), for protocol 17's settings
-    (`lock`: wants_lock), for rooms on a dial (`rooms`: wants_rooms), and
-    for a fan's own card."""
-    if any(str(e).startswith("fan.") for e in entities or []):
-        return PROTOCOL_FAN
+    (`lock`: wants_lock), and for rooms on a dial (`rooms`: wants_rooms).
+    A fan needs none: an older build gets it as a switch (PROTOCOL_FAN)."""
     if rooms:
         return PROTOCOL_ROOMS
     if lock:

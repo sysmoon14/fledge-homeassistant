@@ -58,8 +58,7 @@ high, or 1, 2, 3). Turning past the bottom switches it off. A press opens
 its menu: direction (forward or reverse), oscillate, and presets such as
 auto or sleep, each only where the fan has it. A fan that only
 switches on and off has no speed on the ring. Fan cards need a thermostat
-build that has them; until then the Nest leaves the card out and a repair
-asks for the update.
+on Fledge v0.14.0 or later; on an older one a fan is a switch, as before.
 
 **Ring limits.** Any card with a ring can have a lowest and highest (a
 thermostat's temperature, the Nest's own card included, a speaker's volume, a

@@ -38,7 +38,7 @@ from homeassistant.util import dt as dt_util
 from . import art, cards, faces, focus, glance, panel, schedule
 from .feeds import Feeds
 from .config_flow import thermostats
-from .const import (CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
+from .const import (PROTOCOL_FAN, CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
                     CONF_SERIAL, CONF_WAKE, CONF_WAKE_DEVICE, TOPIC_PREFIX, WAKE_CHOOSER)
 
 _LOGGER = logging.getLogger(__name__)
@@ -369,10 +369,14 @@ class Thermostat:
 
     @callback
     def _protocol(self, message: mqtt.ReceiveMessage) -> None:
+        had = self.protocol
         try:
             self.protocol = int(message.payload)
         except (TypeError, ValueError):
             return
+        # Its fans are cards of their own or switches, by its build.
+        if self.protocol != had and any(e.startswith("fan.") for e in self.entities):
+            self.hass.async_create_task(self._publisher.async_call())
         self._link()
         self._check_protocol()
 
@@ -571,7 +575,9 @@ class Thermostat:
                              **({focus.FOCUS_ID: focus.card(self.focus, (options.get(CONF_NAMES) or {}).get(focus.FOCUS_ID))}
                                 if self.focus else {})},
                              options.get(CONF_LIMITS), self.hass.config.units.temperature_unit,
-                            options.get(CONF_CAMERAS), options.get(CONF_ROOMS))
+                            options.get(CONF_CAMERAS), options.get(CONF_ROOMS),
+                            # Until it says which build it runs, a current one.
+                            self.protocol is None or self.protocol >= PROTOCOL_FAN)
         far, near, idle = presence(options)
         shown["presence"] = {"far": far, "near": near}
         shown["card_idle"] = idle
