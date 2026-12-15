@@ -438,6 +438,29 @@ def _published(mqtt_mock) -> list:
     return [c.args for c in mqtt_mock.async_publish.call_args_list if c.args[0] == CARDS]
 
 
+def test_a_light_groups_commands_go_to_its_own_lights():
+    states = {
+        "light.bedroom": State("light.bedroom", "off", friendly_name="Bedroom", supported_color_modes=["color_temp"],
+                               group_entities=["light.ben", "light.alex", "light.gone"]),
+        "light.ben": State("light.ben", "off", friendly_name="Ben"),
+        "light.alex": State("light.alex", "off", friendly_name="Alex"),
+        "light.old": State("light.old", "off"),
+        "light.lamp": State("light.lamp", "off", friendly_name="Lamp"),
+    }
+    states["light.old"].attributes["entity_id"] = ["light.ben"]
+    assert cards.members(states["light.bedroom"]) == ["light.ben", "light.alex", "light.gone"], "group_entities"
+    assert cards.members(states["light.old"]) == ["light.ben"], "an older Home Assistant's entity_id"
+    command = lambda payload: cards.command(payload, list(states), states.get)
+    on = command({"id": "light.bedroom", "action": "on"})
+    assert (on.service, on.entity_id, on.target, on.data) == ("turn_on", "light.bedroom", ["light.ben", "light.alex"], {}), \
+        "its lights that are there, so Adaptive Lighting adapts them"
+    assert command({"id": "light.bedroom", "action": "off"}).target == ["light.ben", "light.alex"]
+    assert command({"id": "light.bedroom", "action": "brightness", "value": 40}).target == ["light.ben", "light.alex"]
+    assert command({"id": "light.bedroom", "action": "color_temp", "value": 2700}).data == {"color_temp_kelvin": 2700}
+    assert command({"id": "light.lamp", "action": "on"}) == cards.Call("light", "turn_on", "light.lamp", {}), "a light: itself"
+    assert command({"id": "light.lamp", "action": "on"}).target == "light.lamp"
+
+
 async def test_the_chosen_devices_are_kept_on_the_thermostat(hass: HomeAssistant, mqtt_mock) -> None:
     hass.states.async_set("light.lamp", "on", {"friendly_name": "Lamp", "brightness": 255,
                                                "supported_color_modes": ["brightness"]})

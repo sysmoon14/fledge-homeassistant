@@ -808,7 +808,7 @@ class Thermostat:
                                                           "serial": self.serial})
             return
         self.hass.async_create_task(self.hass.services.async_call(
-            call.domain, call.service, {"entity_id": call.entity_id, **call.data}, blocking=False))
+            call.domain, call.service, {"entity_id": call.target, **call.data}, blocking=False))
 
     async def _alarm(self, call: cards.Call) -> None:
         """An alarm armed or disarmed from the thermostat, and what came of

@@ -343,10 +343,11 @@ def _domain(entity_id: str) -> str:
 
 
 def members(state: State | None) -> list[str]:
-    """A light group's own lights (its entity_id attribute), if it is one."""
+    """A light group's own lights, if it is one: its group_entities
+    attribute (newer Home Assistant), or its entity_id (older)."""
     if state is None or _domain(state.entity_id) != "light":
         return []
-    found = state.attributes.get("entity_id")
+    found = state.attributes.get("group_entities", state.attributes.get("entity_id"))
     return [e for e in found if isinstance(e, str) and e != state.entity_id] if isinstance(found, (list, tuple)) else []
 
 
@@ -648,6 +649,12 @@ class Call:
     service: str
     entity_id: str
     data: dict[str, Any]
+    # What the action goes to, if not entity_id: a light group's own lights.
+    targets: list[str] | None = None
+
+    @property
+    def target(self) -> str | list[str]:
+        return self.targets or self.entity_id
 
 
 def _fan_command(entity: str, what: Any, value: float, option: Any, state: State | None,
@@ -718,18 +725,26 @@ def command(payload: Mapping[str, Any], entities: Sequence[str],
         return _fan_command(entity, what, value, payload.get("option"), get(entity), own)
     if domain in SWITCHED:
         # A light goes through the light domain so integrations that act on
-        # light.turn_on (Adaptive Lighting, for one) see the call.
+        # light.turn_on (Adaptive Lighting, for one) see the call; a light
+        # group's to its own lights: Adaptive Lighting takes a group's
+        # turning on for a change of its lights' colour made by hand, and
+        # stops adapting them.
         service_domain = "light" if domain == "light" else "homeassistant"
+        group = [m for m in members(get(entity)) if get(m) is not None] or None
+
+        def light(service: str, data: dict[str, Any]) -> Call:
+            return Call("light", service, entity, data, group)
+
         if what == "off":
-            return Call(service_domain, "turn_off", entity, {})
+            return light("turn_off", {}) if domain == "light" else Call(service_domain, "turn_off", entity, {})
         if what == "on":
-            return Call(service_domain, "turn_on", entity, {})
+            return light("turn_on", {}) if domain == "light" else Call(service_domain, "turn_on", entity, {})
         if what == "brightness" and domain == "light" and 1 <= value <= 100:
-            return Call("light", "turn_on", entity, {"brightness_pct": round(_within(value, 1, 100, own, "brightness"))})
+            return light("turn_on", {"brightness_pct": round(_within(value, 1, 100, own, "brightness"))})
         if what == "color_temp" and domain == "light" and 1000 <= value <= 12000:
-            return Call("light", "turn_on", entity, {"color_temp_kelvin": round(_within(value, 1000, 12000, own, "kelvin"))})
+            return light("turn_on", {"color_temp_kelvin": round(_within(value, 1000, 12000, own, "kelvin"))})
         if what == "hue" and domain == "light" and 0 <= value <= 360:
-            return Call("light", "turn_on", entity, {"hs_color": [value % 360, 100]})
+            return light("turn_on", {"hs_color": [value % 360, 100]})
     if domain in RUN and what == "run":
         return Call(domain, RUN[domain], entity, {})
     if domain == "camera" and what == "snapshot":
