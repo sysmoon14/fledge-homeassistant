@@ -24,13 +24,14 @@ import voluptuous as vol
 from homeassistant.components import mqtt
 from homeassistant.components.media_player import DATA_COMPONENT as MEDIA_PLAYERS
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
+from homeassistant.core import CoreState, Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (TrackTemplate, async_call_later, async_track_state_change_event,
                                          async_track_template_result, async_track_time_interval)
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.template import Template
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
@@ -131,9 +132,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: FledgeConfigEntry) -> bo
     if CONF_ENTITIES not in entry.options:
         _migrate(hass, entry)
     thermostat = Thermostat(hass, entry)
+    # First, so one that doesn't start leaves nothing listening either: the
+    # Nest's commands would be carried out twice after the next that does.
+    entry.async_on_unload(thermostat.async_stop)
     await thermostat.async_start()
     entry.runtime_data = thermostat
-    entry.async_on_unload(thermostat.async_stop)
     entry.async_on_unload(entry.add_update_listener(_reload))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await panel.async_show(hass, thermostat.version)
@@ -328,9 +331,15 @@ class Thermostat:
         self._link()
         self._watch_glance()
         await self._publish()
+        if self.hass.state is not CoreState.running:
+            self._unsubscribe.append(async_at_started(self.hass, self._all_there))
         await self.feeds.async_start()
         await self.focus_feed.async_start()
         await self._watch_busy()
+
+    async def _all_there(self, _hass: HomeAssistant) -> None:
+        """Home Assistant has started: the cards, for the first time."""
+        await self._publisher.async_call()
 
     async def _updated(self) -> None:
         """This integration just updated: the thermostat checks for its own
@@ -692,6 +701,10 @@ class Thermostat:
             self.night = night
             for listener in list(self.night_listeners):
                 listener()
+        if self.hass.state is not CoreState.running:
+            # Starting: devices not there yet would be cards gone, or lights
+            # off. The Nest keeps the cards it had until all are.
+            return
         await self._send_cards(cards.in_place(shown, self.shown))
         # The battery faces' pictures, each on its own key: sent as it's
         # chosen or changed, cleared once it's no longer wanted.

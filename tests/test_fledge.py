@@ -494,6 +494,54 @@ async def test_the_chosen_devices_are_kept_on_the_thermostat(hass: HomeAssistant
     assert _published(mqtt_mock)[-1] == (CARDS, "", 0, True), "removed: the thermostat back as it was"
 
 
+async def test_the_nest_keeps_its_cards_while_home_assistant_starts(hass: HomeAssistant, mqtt_mock) -> None:
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    from homeassistant.core import CoreState
+    hass.set_state(CoreState.starting)
+    hass.states.async_set("light.lamp", "unavailable", {"restored": True})
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL},
+                            options={"entities": ["light.lamp", "switch.fan"], "wake": "chooser"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    async def later(seconds: float = 1) -> None:
+        await hass.async_block_till_done()
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+        await hass.async_block_till_done()
+    await later()
+    hass.states.async_set("light.lamp", "on", {"friendly_name": "Lamp"})
+    await later()
+    hass.states.async_set("switch.fan", "on", {"friendly_name": "Fan"})
+    await later()
+    assert _published(mqtt_mock) == [], "not a lamp off and a fan gone while they load"
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await later()
+    [(_, payload, _, retain)] = _published(mqtt_mock)
+    assert retain and [(c["name"], c["lights"][0]["on"]) for c in json.loads(payload)["cards"]] == [("Lamp", True), ("Fan", True)]
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert len(_published(mqtt_mock)) == 2, "set up again while it runs: at once"
+
+
+async def test_a_start_that_fails_leaves_nothing_listening(hass: HomeAssistant, mqtt_mock) -> None:
+    from unittest.mock import patch
+    hass.states.async_set("light.lamp", "on", {"friendly_name": "Lamp"})
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL},
+                            options={"entities": ["light.lamp"], "wake": "chooser"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.fledge.Thermostat._publish", side_effect=ValueError("no")):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    turn_off = async_mock_service(hass, "light", "turn_off")
+    async_fire_mqtt_message(hass, COMMANDS, json.dumps({"id": "light.lamp", "action": "off"}))
+    await hass.async_block_till_done()
+    assert turn_off == []
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    async_fire_mqtt_message(hass, COMMANDS, json.dumps({"id": "light.lamp", "action": "off"}))
+    await hass.async_block_till_done()
+    assert len(turn_off) == 1, "a command carried out once"
+
+
 async def test_a_media_player_s_art_follows_its_track(hass: HomeAssistant, mqtt_mock) -> None:
     from homeassistant.components.media_player import DATA_COMPONENT
     from io import BytesIO
