@@ -132,6 +132,10 @@
       "title": "Update the thermostat's Fledge",
       "description": "The Nest thermostat {serial} runs a Fledge build older than this integration needs, so some of its cards may not work. Install its update from the thermostat's update entity (Settings → Updates)."
     },
+    "cards_missing": {
+      "title": "The Nest leaves out cards Home Assistant has no entity for",
+      "description": "These were chosen as cards for the Nest thermostat {serial}, but Home Assistant has no such entity now, or it's disabled:\n\n{entities}\n\nIf one was renamed or replaced, add it again in the Fledge panel under its new name; if it's no longer wanted, take its card away there; if it's disabled, enable it. This goes away by itself once every card has its entity."
+    },
     "room_sensor_unsupported": {
       "title": "The Nest can't use the room thermometer yet",
       "description": "The Nest thermostat {serial} is set to regulate from {sensor}, but it runs without Fledge's external temperature option, so it ignores the readings. Update the Nest's Fledge to turn the option on from Home Assistant, or clear Room thermometer in the integration's options."

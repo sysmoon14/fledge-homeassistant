@@ -159,6 +159,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """No more cards: the thermostat goes back to how it was."""
     serial = entry.data[CONF_SERIAL]
     ir.async_delete_issue(hass, DOMAIN, f"outdated_{serial}")
+    ir.async_delete_issue(hass, DOMAIN, f"missing_{serial}")
     await mqtt.async_publish(hass, CARDS_TOPIC.format(prefix=TOPIC_PREFIX, serial=serial), "", retain=True)
     await _clear_pictures(hass, entry, entry.options.get(CONF_ENTITIES, []))
 
@@ -239,6 +240,9 @@ ABOUT = 120
 # How old a camera's still may be as somebody comes to the Nest before it's
 # taken again, in seconds: the cards, zoomed out, show it.
 STILL_OLD = 300
+# How long a card's entity may be gone before a repair says so, in seconds:
+# one its integration makes again as it reloads is soon back.
+MISSING_AFTER = 180
 
 # How long an alarm has to change state after a command before it's taken
 # that it didn't (Alarmo, given a wrong code, says nothing).
@@ -290,6 +294,8 @@ class Thermostat:
         self._seen = -math.inf
         self.screen_on = False
         self._held: Any = None
+        # Until it's said that a card's entity is gone.
+        self._missing_timer: Any = None
         self._unsubscribe: list[Any] = []
         self._tracking: list[Any] = []
         # What's followed for the cards, and for the rooms on their dials.
@@ -443,6 +449,55 @@ class Thermostat:
                                   learn_more_url=f"{DOCS}updates.html",
                                   translation_placeholders={"serial": self.serial})
 
+    def _missing(self) -> dict[str, str]:
+        """The cards left out because Home Assistant has no such entity, or
+        it's disabled: each, and which. Not one that's only unavailable, nor
+        one there but still to load."""
+        registry = er.async_get(self.hass)
+        out = {}
+        for entity in self.entities:
+            if faces.is_ours(entity) or self.hass.states.get(entity) is not None:
+                continue
+            known = registry.async_get(entity)
+            if known is None or known.disabled:
+                out[entity] = "disabled" if known else "gone"
+        return out
+
+    @callback
+    def _check_missing(self) -> None:
+        """The repair naming the cards left out: taken back at once as they
+        turn up (or are taken away), added to only once they've been gone
+        for MISSING_AFTER."""
+        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, f"missing_{self.serial}")
+        named = dict(issue.data or {}) if issue is not None and issue.active else {}
+        missing = self._missing()
+        still = {entity: missing[entity] for entity in missing if entity in named}
+        if still != named:
+            self._say_missing(still)
+        if len(still) < len(missing):
+            if self._missing_timer is None:
+                self._missing_timer = async_call_later(self.hass, MISSING_AFTER, self._missing_long_enough)
+        elif self._missing_timer is not None:
+            self._missing_timer()
+            self._missing_timer = None
+
+    @callback
+    def _missing_long_enough(self, _now: Any) -> None:
+        self._missing_timer = None
+        self._say_missing(self._missing())
+
+    @callback
+    def _say_missing(self, missing: dict[str, str]) -> None:
+        issue = f"missing_{self.serial}"
+        if not missing:
+            ir.async_delete_issue(self.hass, DOMAIN, issue)
+            return
+        ir.async_create_issue(self.hass, DOMAIN, issue, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                              translation_key="cards_missing", data=dict(missing),
+                              translation_placeholders={"serial": self.serial, "entities": "\n".join(
+                                  f"- `{entity}`" + (" (disabled)" if why == "disabled" else "")
+                                  for entity, why in missing.items())})
+
     @callback
     def _watch_glance(self) -> None:
         """Follows what the glance shows besides the cards: its sensors, the
@@ -591,6 +646,8 @@ class Thermostat:
         for unsubscribe in self._tracking:
             unsubscribe()
         self._unhold()
+        if self._missing_timer is not None:
+            self._missing_timer()
         # A picture still being fetched isn't sent.
         self.art.clear()
         self._taking.clear()
@@ -752,6 +809,7 @@ class Thermostat:
             # Starting: devices not there yet would be cards gone, or lights
             # off. The Nest keeps the cards it had until all are.
             return
+        self._check_missing()
         await self._send_cards(cards.in_place(shown, self.shown))
         # The battery faces' pictures, each on its own key: sent as it's
         # chosen or changed, cleared once it's no longer wanted.

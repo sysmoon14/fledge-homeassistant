@@ -609,6 +609,63 @@ async def test_on_the_thermostat_s_device_and_its_build_checked(hass: HomeAssist
     assert issue() is not None
 
 
+async def test_a_repair_names_the_cards_with_no_entity(hass: HomeAssistant, mqtt_mock, freezer) -> None:
+    from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+    from homeassistant.core import CoreState
+    registry = er.async_get(hass)
+    for name in ("heater", "loading"):
+        registry.async_get_or_create("climate", "test", name, suggested_object_id=name)
+    registry.async_update_entity("climate.heater", disabled_by=er.RegistryEntryDisabler.USER)
+    hass.states.async_set("light.lamp", "unavailable", {"friendly_name": "Lamp"})
+    face = "fledge_face.0a1b2c3d"
+    hass.set_state(CoreState.starting)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL}, options={
+        "entities": ["light.lamp", "alarm_control_panel.house", face, "climate.heater", "climate.loading", "scene.late"],
+        "wake": "chooser", "faces": {face: {"layout": "clock"}}})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    async def later(seconds: float) -> list[str]:
+        """The cards the repair names, `seconds` on."""
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        issue = ir.async_get(hass).async_get_issue(DOMAIN, f"missing_{SERIAL}")
+        return issue.translation_placeholders["entities"].split("\n") if issue else []
+    house, heater = "- `alarm_control_panel.house`", "- `climate.heater` (disabled)"
+    assert await later(600) == [], "still starting"
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    assert await later(100) == [], "some come late"
+    hass.states.async_set("scene.late", "unknown", {"friendly_name": "Late"})
+    assert await later(200) == [house, heater], "not one unavailable, still loading, late or Fledge's own"
+
+    registry.async_update_entity("climate.heater", disabled_by=None)
+    hass.states.async_set("climate.heater", "heat", {"temperature": 20})
+    assert await later(1) == [house], "enabled"
+    hass.states.async_remove("scene.late")
+    assert await later(100) == [house]
+    hass.states.async_set("scene.late", "unknown", {"friendly_name": "Late"})
+    assert await later(200) == [house], "gone only while its integration reloaded"
+    hass.states.async_remove("scene.late")
+    await later(1)
+    assert await later(200) == [house, "- `scene.late`"]
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert await later(1) == [house, "- `scene.late`"], "still so after a reload"
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "entities": ["light.lamp", "scene.late"]})
+    assert await later(1) == ["- `scene.late`"], "its card taken away"
+    hass.states.async_set("scene.late", "unknown", {"friendly_name": "Late"})
+    assert await later(1) == [], "back: the repair goes"
+
+    hass.states.async_remove("scene.late")
+    await later(1)
+    assert await later(200) == ["- `scene.late`"]
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert await later(1) == []
+
+
 async def test_renaming_the_thermostat_names_its_own_card_straight_away(hass: HomeAssistant, mqtt_mock) -> None:
     thermostat = _thermostat(hass)
     hass.states.async_set("light.lamp", "on", {"friendly_name": "Lamp"})

@@ -367,6 +367,10 @@ only over MQTT:
 - **If they don't match**, the thermostat says which version of the cards it
   understands, and a repair under Settings → Repairs asks you to update it.
 
+Another repair names any card the Nest leaves out because Home Assistant no
+longer has its entity (removed, renamed or disabled); one that's only
+unavailable stays on the Nest.
+
 ## What the thermostat may do
 
 Only to the devices chosen here, and only: switch a light or a switch on or
