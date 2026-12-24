@@ -159,11 +159,11 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def _reload(hass: HomeAssistant, entry: FledgeConfigEntry) -> None:
-    """Changed options: other devices start afresh; only what it wakes to
-    (an automation's Wake to, say) is just sent on."""
+    """Changed options: other devices, weather or thermometers start afresh;
+    the rest (what an automation's Wake to chose, say) is just sent on."""
     thermostat = getattr(entry, "runtime_data", None)
     if (thermostat is not None and list(entry.options.get(CONF_ENTITIES, [])) == thermostat.entities
-            and entry.options.get(CONF_WEATHER) == thermostat.weather):
+            and thermostat.feeds.same(entry.options)):
         await thermostat.async_wake_changed()
         return
     await hass.config_entries.async_reload(entry.entry_id)
@@ -260,7 +260,6 @@ class Thermostat:
         # whoever else can publish to the broker, fires nothing.
         self.notifications: dict[str, float] = {}
         self.entities: list[str] = list(entry.options.get(CONF_ENTITIES, []))
-        self.weather: str | None = entry.options.get(CONF_WEATHER)
         self.serial = serial
         # Wrong alarm codes from this thermostat, by alarm.
         self.tries: dict[str, cards.Tries] = {}
@@ -285,7 +284,9 @@ class Thermostat:
         self.screen_on = False
         self._held: Any = None
         self._unsubscribe: list[Any] = []
-        self._tracking: Any = None
+        self._tracking: list[Any] = []
+        # What's followed for the cards, and for the rooms on their dials.
+        self._following: tuple[list[str], list[str]] = ([], [])
         self._publisher = Debouncer(hass, _LOGGER, cooldown=0.2, immediate=True, function=self._publish)
         # The glance's own sensors: the first change at once, the rest held.
         self._lines = Debouncer(hass, _LOGGER, cooldown=LINES_EVERY, immediate=True, function=self._publish)
@@ -306,18 +307,6 @@ class Thermostat:
         self.busy_watch: focus.BusyWatch | None = None
 
     async def async_start(self) -> None:
-        if self.entities:
-            # The sun too: Automatic wakes to the lights after sunset; and a
-            # chosen light group's own lights, listed on its card.
-            weather = [self.entry.options[CONF_WEATHER]] if self.entry.options.get(CONF_WEATHER) else []
-            # A face's actions too: a switched one shows whether it's on.
-            followed = [e for e in self.entities if not faces.is_face(e) and not focus.is_focus(e)]
-            self._tracking = async_track_state_change_event(
-                self.hass, [*followed, *self._members(), *faces.entities(self.faces), *weather, "sun.sun"], self._changed)
-        # Rooms on the dials (#26): their sensors, held as the glance's lines are.
-        if sensors := sorted({row["entity"] for rows in (self.entry.options.get(CONF_ROOMS) or {}).values()
-                              for row in rows if isinstance(row, dict) and row.get("entity")}):
-            self._unsubscribe.append(async_track_state_change_event(self.hass, sensors, self._line_changed))
         self._unsubscribe.append(await mqtt.async_subscribe(self.hass, self.command_topic, self._command))
         self._unsubscribe.append(await mqtt.async_subscribe(self.hass, self.protocol_topic, self._protocol))
         for topic in SENSED_TOPICS:
@@ -592,8 +581,8 @@ class Thermostat:
             unsubscribe()
         for unsubscribe in self._unsubscribe:
             unsubscribe()
-        if self._tracking:
-            self._tracking()
+        for unsubscribe in self._tracking:
+            unsubscribe()
         self._unhold()
         # A picture still being fetched isn't sent.
         self.art.clear()
@@ -677,6 +666,30 @@ class Thermostat:
         """The chosen light groups' own lights."""
         return [m for e in self.entities for m in cards.members(self.hass.states.get(e))]
 
+    @callback
+    def _follow(self) -> None:
+        """Follows what the cards show, as the options and the light groups
+        say now: another member, a face's action or a dial's room is
+        followed from then on."""
+        following: list[str] = []
+        if self.entities:
+            # The sun too: Automatic wakes to the lights after sunset; and a
+            # chosen light group's own lights, listed on its card.
+            weather = [self.entry.options[CONF_WEATHER]] if self.entry.options.get(CONF_WEATHER) else []
+            # A face's actions too: a switched one shows whether it's on.
+            followed = [e for e in self.entities if not faces.is_face(e) and not focus.is_focus(e)]
+            following = sorted({*followed, *self._members(), *faces.entities(self.faces), *weather, "sun.sun"})
+        # Rooms on the dials (#26): their sensors, held as the glance's lines are.
+        sensors = sorted({row["entity"] for rows in (self.entry.options.get(CONF_ROOMS) or {}).values()
+                          for row in rows if isinstance(row, dict) and row.get("entity")})
+        if (following, sensors) == self._following:
+            return
+        for unsubscribe in self._tracking:
+            unsubscribe()
+        self._following = (following, sensors)
+        self._tracking = [async_track_state_change_event(self.hass, following, self._changed),
+                          async_track_state_change_event(self.hass, sensors, self._line_changed)]
+
     async def async_wake_changed(self) -> None:
         """What it wakes to (or the glance) changed: sent on, and Wake to
         and the glance's entities show it."""
@@ -688,6 +701,7 @@ class Thermostat:
             listener()
 
     async def _publish(self) -> None:
+        self._follow()
         options = self.entry.options
         sun = self.hass.states.get("sun.sun")
         night = sun is not None and sun.state == "below_horizon"

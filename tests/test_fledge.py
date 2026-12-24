@@ -1164,6 +1164,70 @@ async def test_the_weather_reaches_the_nest_s_own_screen(hass: HomeAssistant, mq
     assert len(asked) == 4, "the forecast every quarter of an hour"
 
 
+async def test_other_thermometers_rooms_actions_and_group_members_count_at_once(hass: HomeAssistant, mqtt_mock,
+                                                                                 freezer) -> None:
+    """Changed in Home Assistant, or in the Fledge panel: with no reload by hand."""
+    face = "fledge_face.price"
+    er.async_get(hass).async_get_or_create("select", "mqtt", f"nestlocal_{SERIAL.lower()}_temperature_source",
+                                           device_id=_thermostat(hass).id)
+    for sensor, reading in (("garden", 9), ("shed", 7), ("hall", 19), ("bedroom", 17)):
+        hass.states.async_set(f"sensor.{sensor}", str(reading), {"unit_of_measurement": "°C", "friendly_name": sensor})
+    for light in ("a", "b"):
+        hass.states.async_set(f"light.{light}", "off", {"friendly_name": light, "supported_color_modes": ["onoff"]})
+    hass.states.async_set("light.room", "off", {"friendly_name": "Room", "entity_id": ["light.a"]})
+    hass.states.async_set("climate.hall", "heat", {"temperature": 20, "current_temperature": 19})
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL}, options={
+        "entities": ["light.room", "climate.hall", face], "wake": "chooser", "faces": {face: {"layout": "clock"}},
+        "outdoor_temperature": "sensor.garden", "room_sensor": "sensor.hall"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    async def later() -> None:
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(seconds=20))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    def sent(topic: str) -> list[str]:
+        return [c.args[1] for c in mqtt_mock.async_publish.call_args_list if c.args[0] == f"nestlocal/{SERIAL}/set/{topic}"]
+    card = lambda place: json.loads(sent("ui")[-1])["cards"][place]
+    await later()
+    assert (sent("outdoor_temperature"), sent("external_temperature")) == (["9.0"], ["19.0"])
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "outdoor_temperature": "sensor.shed",
+                                                           "room_sensor": "sensor.bedroom"})
+    await later()
+    assert (sent("outdoor_temperature")[-1], sent("external_temperature")[-1]) == ("7.0", "17.0")
+    hass.states.async_set("sensor.bedroom", "17.5", {"unit_of_measurement": "°C"})
+    await later()
+    assert sent("external_temperature")[-1] == "17.5"
+
+    hass.config_entries.async_update_entry(entry, options={
+        **entry.options, "rooms": {"climate.hall": [{"entity": "sensor.bedroom", "name": "Bedroom", "colour": 0}]},
+        "faces": {face: {"layout": "clock", "actions": ["light.b"]}}})
+    await later()
+    async_fire_mqtt_message(hass, f"nestlocal/{SERIAL}/near", "ON")
+    hass.states.async_set("sensor.bedroom", "16.0", {"unit_of_measurement": "°C"})
+    hass.states.async_set("light.b", "on", {"friendly_name": "b", "supported_color_modes": ["onoff"]})
+    await later()
+    assert card(1)["rooms"][0]["current"] == 16.0, "a room added to a dial is followed"
+    assert card(2)["actions"][0]["on"] is True, "and so is a face's action"
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "faces": {face: {"layout": "clock"}}})
+    hass.states.async_set("light.room", "on", {"friendly_name": "Room", "entity_id": ["light.a", "light.b"]})
+    await later()
+    assert [m["on"] for m in card(0)["members"]] == [False, True]
+    hass.states.async_set("light.b", "off", {"friendly_name": "b", "supported_color_modes": ["onoff"]})
+    await later()
+    assert [m["on"] for m in card(0)["members"]] == [False, False], "a light added to a group is followed"
+    count = len(sent("ui"))
+    hass.states.async_set("light.room", "on", {"friendly_name": "Room", "entity_id": ["light.a"]})
+    await later()
+    hass.states.async_set("light.b", "on", {"friendly_name": "b", "supported_color_modes": ["onoff"]})
+    await later()
+    assert len(sent("ui")) == count + 1, "and one taken away no longer"
+
+
 async def test_a_forecast_that_fails_leaves_the_last_and_one_that_comes_late_is_fetched(hass: HomeAssistant,
                                                                                          mqtt_mock) -> None:
     from homeassistant.core import SupportsResponse

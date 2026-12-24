@@ -171,6 +171,11 @@ class Feeds:
     def issue(self) -> str:
         return f"room_sensor_{self.serial}"
 
+    def same(self, options: Any) -> bool:
+        """Whether these options have it read what it does."""
+        return (self.weather, self.thermometer, self.room) == tuple(
+            options.get(key) for key in (CONF_WEATHER, CONF_OUTDOOR, CONF_ROOM_SENSOR))
+
     async def async_start(self) -> None:
         self._unsubscribe.append(self.hass.bus.async_listen(EVENT_CORE_CONFIG_UPDATE, self._config_changed))
         await self.async_send_time_zone()
