@@ -1942,6 +1942,15 @@ async def test_call_for_heat_asks_while_heating_control_is_home_assistant_s(hass
     await hass.async_block_till_done()
     assert len(asks()) == n + 1 and asks()[-1]["heat"], "renewed every four minutes"
 
+    # It restarts, and keeps no ask over one: asked again at once, but once.
+    n = len(asks())
+    for phase, sent in (("heating", 0), ("on_its_own", 1), ("on_its_own", 1), ("heating", 1), ("on_its_own", 2)):
+        async_fire_mqtt_message(hass, f"nestlocal/{SERIAL}/state", json.dumps({"heat_control": True,
+                                                                                 "heat_control_phase": phase}))
+        await hass.async_block_till_done()
+        assert len(asks()) == n + sent, phase
+    assert asks()[-1] == {"heat": True, "lease": 600, "rooms": ["Office"]}
+
     await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
     assert asks()[-1] == {"heat": False, "lease": 600, "rooms": []}
 

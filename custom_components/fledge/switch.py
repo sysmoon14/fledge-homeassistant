@@ -33,6 +33,9 @@ from .const import (ASK_EVERY, ASK_LEASE, CALL_FOR_HEAT_TOPIC, CALL_FOR_HOT_WATE
 from . import focus
 from .entity import FledgeEntity
 
+# The thermostat's heat_control_phase while no ask of Home Assistant's holds.
+ON_ITS_OWN = "on_its_own"
+
 
 async def async_setup_entry(hass: HomeAssistant, entry, add: AddEntitiesCallback) -> None:
     add([KeepScreenOn(entry), CallForHeat(entry), CallForHotWater(entry)])
@@ -110,11 +113,14 @@ class CallForHeat(FledgeEntity, SwitchEntity, RestoreEntity):
             state = json.loads(msg.payload)
         except (ValueError, TypeError):
             return
-        was = self.heat_control
+        was, before = self.heat_control, self.phase
         self.heat_control = bool(state.get("heat_control"))
         self.phase = state.get("heat_control_phase")
         self.async_write_ha_state()
-        if self.heat_control and not was:
+        # Turned on, or back on its own (it keeps no ask over a restart): asked
+        # now, not up to ASK_EVERY later. Once, as it changes: an ask it doesn't
+        # take waits for the next.
+        if self.heat_control and (not was or (self.phase == ON_ITS_OWN and before != ON_ITS_OWN)):
             self.hass.async_create_task(self._ask())
 
     async def _renew(self, _now=None) -> None:
