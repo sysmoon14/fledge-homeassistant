@@ -19,10 +19,10 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
-from . import cards, faces, focus, glance
+from . import cards, faces, focus, glance, scenes
 from .config_flow import options_from, thermostats
 from .feeds import acts_as_thermostat, option_switch, regulates_from_a_sensor, role_switch, wwn_switch
-from .const import (CONF_ROOMS, wants_rooms, OWN_LIMITS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, needs, wants_lock, CONF_ENTITIES, CONF_GLANCE, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_NAMES, CONF_SERIAL, CONF_THERMOSTAT, CONF_WAKE, CONF_WAKE_DEVICE, CONF_WEATHER, DOMAIN,
+from .const import (CONF_ROOMS, wants_rooms, OWN_LIMITS, CONF_FACES, CONF_SCENES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, needs, wants_lock, CONF_ENTITIES, CONF_GLANCE, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_NAMES, CONF_SERIAL, CONF_THERMOSTAT, CONF_WAKE, CONF_WAKE_DEVICE, CONF_WEATHER, DOMAIN,
                     DOMAINS, WAKE_AUTO, WAKE_CHOOSER, WAKE_THERMOSTAT, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_FAR, CONF_NEAR,
                     FAR_DARK, FAR_GLANCE, FAR_WAKE, NEAR_GLANCE, NEAR_NONE, NEAR_WAKE, presence)
 
@@ -142,6 +142,8 @@ def _thermostat(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
         "glance": glance.settings(entry.options.get(CONF_GLANCE_SETTINGS)),
         # The glance faces among the cards, by id, defaults filled in.
         "faces": faces.kept(entry.options.get(CONF_FACES), list(entry.options.get(CONF_ENTITIES, []))),
+        # The scenes cards among them, by id.
+        "scenes": scenes.kept(entry.options.get(CONF_SCENES), list(entry.options.get(CONF_ENTITIES, []))),
         # The Focus card's settings, defaults filled in (whether or not it's
         # among the cards), and its timer as the Nest last said.
         "focus": focus.settings(entry.options.get(CONF_FOCUS)),
@@ -185,6 +187,8 @@ def ws_thermostats(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     # the glance's shared settings.
     vol.Optional("entry_id"): str,
     vol.Optional(CONF_FACES, default={}): {cv.entity_id: dict},
+    # And the scenes cards (unsaved).
+    vol.Optional(CONF_SCENES, default={}): {cv.entity_id: dict},
     vol.Optional("glance"): dict,
     vol.Optional("weather"): vol.Any(None, cv.entity_id),
     vol.Optional(CONF_LIMITS, default={}): {cv.entity_id: dict},
@@ -208,6 +212,10 @@ def ws_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
         if faces.is_face(entity_id):
             if running is not None:
                 shown[entity_id] = _face_preview(hass, running, entity_id, msg, names.get(entity_id), devices)
+            continue
+        if scenes.is_scenes(entity_id):
+            if running is not None:
+                shown[entity_id] = running.scenes_card(entity_id, scenes.settings(msg[CONF_SCENES].get(entity_id)), names.get(entity_id))
             continue
         state = get(entity_id)
         if state is not None:
@@ -269,6 +277,8 @@ def _face_preview(hass: HomeAssistant, running: Any, face_id: str, msg: dict[str
     # The glance faces among the cards, by id. An older panel doesn't send
     # them: kept.
     vol.Optional(CONF_FACES): {cv.entity_id: dict},
+    # The scenes cards, by id; an older panel doesn't send them: kept.
+    vol.Optional(CONF_SCENES): {cv.entity_id: dict},
     # The Focus card's settings; an older panel doesn't send them: kept.
     vol.Optional(CONF_FOCUS): dict,
     # Protocol 17's; an older panel doesn't send them: kept. A camera's name
@@ -293,7 +303,7 @@ def ws_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
         return
     own = set(_thermostat(hass, entry)["own"])
     entities = list(dict.fromkeys(msg[CONF_ENTITIES]))
-    wrong = [e for e in entities if (e.partition(".")[0] not in DOMAINS and not faces.is_face(e) and not focus.is_focus(e))
+    wrong = [e for e in entities if (e.partition(".")[0] not in DOMAINS and not faces.is_ours(e))
              or e in own]
     if wrong:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, f"Can't be a card: {', '.join(wrong)}")
@@ -306,6 +316,14 @@ def ws_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
             return
     else:
         face_settings = entry.options.get(CONF_FACES)
+    if CONF_SCENES in msg:
+        try:
+            scenes_settings = {k: scenes.SCHEMA(v) for k, v in msg[CONF_SCENES].items() if k in entities and scenes.is_scenes(k)}
+        except vol.Invalid as err:
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, f"A scenes card's settings: {err}")
+            return
+    else:
+        scenes_settings = entry.options.get(CONF_SCENES)
     if CONF_FOCUS in msg:
         try:
             focus_settings = focus.SCHEMA(msg[CONF_FOCUS])
@@ -361,6 +379,7 @@ def ws_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
         CONF_THERMOSTAT: msg[CONF_THERMOSTAT],
         CONF_GLANCE_SETTINGS: glance_settings,
         CONF_FACES: face_settings,
+        CONF_SCENES: scenes_settings,
         CONF_FOCUS: focus_settings,
         CONF_CAMERAS: msg[CONF_CAMERAS] if CONF_CAMERAS in msg else entry.options.get(CONF_CAMERAS),
         CONF_ALERT_SOUND: msg[CONF_ALERT_SOUND] if CONF_ALERT_SOUND in msg else entry.options.get(CONF_ALERT_SOUND),

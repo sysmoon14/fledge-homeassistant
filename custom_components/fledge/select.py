@@ -10,7 +10,7 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 
-from . import faces, glance
+from . import faces, glance, scenes
 from .const import (CONF_FACES, CONF_GLANCE_SETTINGS, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_WAKE, CONF_WAKE_DEVICE, FAR_DARK,
                     FAR_GLANCE, FAR_WAKE, NEAR_GLANCE, NEAR_NONE, NEAR_WAKE, WAKE_AUTO, WAKE_CHOOSER, WAKE_THERMOSTAT,
                     presence)
@@ -43,7 +43,7 @@ class WakeTo(FledgeEntity, SelectEntity):
                 names.setdefault(faces.name(face, renamed.get(entity_id)), entity_id)
                 continue
             if faces.is_ours(entity_id):
-                names.setdefault(renamed.get(entity_id) or "Focus", entity_id)
+                names.setdefault(renamed.get(entity_id) or (scenes.NAME if scenes.is_scenes(entity_id) else "Focus"), entity_id)
                 continue
             state = self.hass.states.get(entity_id)
             if state is None:

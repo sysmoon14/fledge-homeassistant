@@ -12,7 +12,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er, 
 from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
 
 from . import cards, faces
-from .const import (CONF_ROOMS, wants_rooms, DOCS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, CONF_FACES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
+from .const import (CONF_ROOMS, wants_rooms, DOCS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, CONF_FACES, CONF_SCENES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
                     CONF_WEATHER, CONF_WAKE, CONF_WAKE_DEVICE, DOMAIN, DOMAINS, FAR_DARK, FAR_GLANCE, FAR_WAKE, NEAR_GLANCE,
                     NEAR_NONE, NEAR_WAKE, TOPIC_PREFIX, WAKE_AUTO, WAKE_CHOOSER, WAKE_THERMOSTAT, presence)
 
@@ -51,7 +51,7 @@ def _cards_schema(hass: HomeAssistant, serial: str, current: dict[str, Any]) -> 
     thermometer = selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor", device_class="temperature"))
     choose = lambda key, options: selector.SelectSelector(selector.SelectSelectorConfig(  # noqa: E731
         options=options, translation_key=key, mode=selector.SelectSelectorMode.LIST))
-    # Glance faces and the Focus card aren't entities to pick: the panel's
+    # Glance faces, scenes cards and the Focus card aren't entities to pick: the panel's
     # (kept by the options flow).
     picked = [e for e in current.get(CONF_ENTITIES, []) if not faces.is_ours(e)]
     return vol.Schema({
@@ -102,9 +102,10 @@ def options_from(user_input: dict[str, Any], names: dict[str, str] | None = None
     alarms = {k: v for k, v in (alarms or {}).items() if k in options[CONF_ENTITIES] and v}
     if alarms:
         options[CONF_ALARMS] = alarms
-    kept = {k: v for k, v in (user_input.get(CONF_FACES) or {}).items() if k in options[CONF_ENTITIES]}
-    if kept:
-        options[CONF_FACES] = kept
+    for key in (CONF_FACES, CONF_SCENES):
+        kept = {k: v for k, v in (user_input.get(key) or {}).items() if k in options[CONF_ENTITIES]}
+        if kept:
+            options[key] = kept
     # The Focus card's settings, while it's among the cards.
     if user_input.get(CONF_FOCUS) and any(str(e).startswith(f"{FOCUS_DOMAIN}.") for e in options[CONF_ENTITIES]):
         options[CONF_FOCUS] = user_input[CONF_FOCUS]
@@ -130,8 +131,8 @@ def options_from(user_input: dict[str, Any], names: dict[str, str] | None = None
 
 
 def with_faces(picked: list[str], before: list[str]) -> list[str]:
-    """The devices picked in the options flow, with the glance faces (and
-    the Focus card) that were among the cards back where they were."""
+    """The devices picked in the options flow, with Fledge's own (glance
+    faces, scenes, the Focus card) that were among the cards back where they were."""
     out = [e for e in picked if not faces.is_ours(e)]
     for place, entity in enumerate(before):
         if faces.is_ours(entity):
@@ -200,7 +201,7 @@ class FledgeConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 # The panel's own settings, which the options flow keeps as they are.
-KEPT = (CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, CONF_ROOMS)
+KEPT = (CONF_SCENES, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, CONF_ROOMS)
 
 
 class FledgeOptionsFlow(OptionsFlow):

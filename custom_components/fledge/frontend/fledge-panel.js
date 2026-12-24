@@ -126,6 +126,12 @@ const isFace = (id) => typeof id === "string" && id.startsWith(FACE);
 const FOCUS = "fledge_focus.focus";
 const isFocus = (id) => id === FOCUS;
 const FOCUS_PROTOCOL = 16;
+// Scenes cards (scenes.py): several scenes on one card, picked from its list.
+const SCENES = "fledge_scenes.";
+const isScenes = (id) => typeof id === "string" && id.startsWith(SCENES);
+const SCENES_MAX = 12;
+// A card of Fledge's own, rather than an entity's.
+const isOurs = (id) => isFace(id) || isFocus(id) || isScenes(id);
 // A camera's name left off, the notifications' sound, and Settings locked or
 // hidden (nestlocal ui::PROTOCOL).
 const LOCK_PROTOCOL = 17;
@@ -157,7 +163,7 @@ const FACE_ACTIONS = "light,switch,fan,input_boolean,scene,script,button,input_b
 const FACE_MAX_ACTIONS = 4;
 // The card protocol that has faces (nestlocal ui::PROTOCOL).
 const FACES_PROTOCOL = 13;
-const newFaceId = () => FACE + Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, "0")).join("");
+const newId = (domain) => domain + Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 // The date's words in `language`, as the browser names them: days from
 // Sunday, months as they read after a day's number; null where they aren't
@@ -1189,7 +1195,7 @@ class FledgePanel extends HTMLElement {
     }
     // Only what the panel shows: the cards' devices (a face's actions), and the Nest's own.
     const t = this._current;
-    const cards = [...this._entities().filter((id) => !isFace(id) && !isFocus(id)), ...this._faceActions(), t.climate].filter(Boolean);
+    const cards = [...this._entities().filter((id) => !isOurs(id)), ...this._faceActions(), ...this._sceneIds(), t.climate].filter(Boolean);
     if (cards.some((id) => hass.states[id] !== this._seen[id])) {
       this._refreshSoon();
       return;
@@ -1282,6 +1288,7 @@ class FledgePanel extends HTMLElement {
       glance: JSON.parse(JSON.stringify(t?.glance || { layout: "clock", hours: "auto", ampm: true, lines: {}, colour: true,
         night: { mode: "off", after: 30, before: 0, from: "22:00", until: "07:00", state: "on", layout: "analog", dim: true, lines: {} } })),
       faces: JSON.parse(JSON.stringify(t?.faces || {})),
+      scenes: JSON.parse(JSON.stringify(t?.scenes || {})),
       focus: { ...FOCUS_DEFAULTS, ...JSON.parse(JSON.stringify(t?.focus || {})) },
     };
     if (!this._draft.faces[this._gface]) this._gface = null;
@@ -1319,7 +1326,7 @@ class FledgePanel extends HTMLElement {
     const names = Object.fromEntries(Object.entries(draft.names).filter(([k, v]) => v.trim() && entities.includes(k)).sort());
     const alarms = Object.fromEntries(Object.entries(draft.alarms || {}).filter(([k]) => entities.includes(k)).sort());
     const limits = this._limitsFor(entities, draft);
-    return JSON.stringify({ ...draft, device_name: draft.device_name.trim(), names, alarms, limits, faces: this._facesOf(draft),
+    return JSON.stringify({ ...draft, device_name: draft.device_name.trim(), names, alarms, limits, faces: this._facesOf(draft), scenes: this._scenesOf(draft),
       wake_device: entities.includes(draft.wake_device) ? draft.wake_device : null });
   }
 
@@ -1330,6 +1337,29 @@ class FledgePanel extends HTMLElement {
       return [id, { layout: f.layout || "clock", lines: f.lines || {}, big: f.big || null, big_label: f.big_label || null,
         battery: f.battery || null, colour: f.colour !== false, actions: f.actions || [], hold: (f.actions || []).includes(f.hold) ? f.hold : null }];
     }));
+  }
+
+  // The scenes cards among the cards, as saved.
+  _scenesOf(draft = this._draft) {
+    return Object.fromEntries(this._entities(draft).filter(isScenes).map((id) => [id, { scenes: draft.scenes[id]?.scenes || [] }]));
+  }
+
+  // Every scene on a scenes card: entities the panel follows for them.
+  _sceneIds() {
+    return [...new Set(Object.values(this._scenesOf()).flatMap((s) => s.scenes))];
+  }
+
+  // The home's scenes by room: a Hue room's (its device's), else their area's.
+  _sceneRooms() {
+    const h = this._hass;
+    const rooms = {};
+    for (const id of Object.keys(h.states).filter((e) => domainOf(e) === "scene").sort()) {
+      const entry = h.entities?.[id];
+      const device = h.devices?.[entry?.device_id];
+      const name = device ? device.name_by_user || device.name : h.areas?.[entry?.area_id]?.name;
+      if (name) (rooms[name] ||= []).push(id);
+    }
+    return Object.entries(rooms).sort(([a], [b]) => a.localeCompare(b));
   }
 
   // Every face's actions: entities the panel follows for them.
@@ -1397,13 +1427,13 @@ class FledgePanel extends HTMLElement {
     const d = this._draft;
     try {
       this._preview = await this._hass.callWS({ type: "fledge/preview", entities: this._entities(), climate: climate || null,
-        entry_id: this._current.entry_id, faces: this._facesOf(), glance: d.glance, weather: d.weather || null,
+        entry_id: this._current.entry_id, faces: this._facesOf(), scenes: this._scenesOf(), glance: d.glance, weather: d.weather || null,
         limits: this._limitsFor(this._entities()), focus: d.focus, cameras: d.cameras, rooms: this._roomsFor(this._entities()),
-        names: Object.fromEntries(Object.entries(d.names).filter(([k, v]) => (isFace(k) || isFocus(k)) && v.trim())) });
+        names: Object.fromEntries(Object.entries(d.names).filter(([k, v]) => isOurs(k) && v.trim())) });
     } catch (err) {
       this._error = err?.message || String(err);
     }
-    for (const id of [...this._entities(), ...this._faceActions(), climate].filter(Boolean)) this._seen[id] = this._hass.states[id];
+    for (const id of [...this._entities(), ...this._faceActions(), ...this._sceneIds(), climate].filter(Boolean)) this._seen[id] = this._hass.states[id];
     this._render();
   }
 
@@ -1436,6 +1466,7 @@ class FledgePanel extends HTMLElement {
         limits: this._limitsFor(entities),
         glance_settings: d.glance,
         faces: this._facesOf(),
+        scenes: this._scenesOf(),
         focus: d.focus,
         cameras: Object.fromEntries(Object.entries(d.cameras).filter(([k, v]) => entities.includes(k) && v.show_name === false)),
         alert_sound: d.alert_sound, show_settings: d.show_settings, rooms: this._roomsFor(entities),
@@ -1463,6 +1494,7 @@ class FledgePanel extends HTMLElement {
     if (mine && mine.trim()) return mine;
     if (isFace(id)) return FACE_NAMES[this._draft.faces[id]?.layout] || "Glance";
     if (isFocus(id)) return "Focus";
+    if (isScenes(id)) return "Scenes";
     return this._hass.states[id]?.attributes.friendly_name || id;
   }
 
@@ -1475,6 +1507,7 @@ class FledgePanel extends HTMLElement {
     if (id === THERMO) return "mdi:thermostat";
     if (isFace(id)) return FACE_ICONS[this._draft.faces[id]?.layout] || "mdi:clock-outline";
     if (isFocus(id)) return "mdi:timer-outline";
+    if (isScenes(id)) return "mdi:palette";
     return this._hass.states[id]?.attributes.icon || ICONS[domainOf(id)] || "mdi:card-outline";
   }
 
@@ -1765,7 +1798,7 @@ class FledgePanel extends HTMLElement {
   _row(i, id) {
     const t = this._current;
     const mine = id === THERMO;
-    const face = isFace(id) || isFocus(id);
+    const face = isOurs(id);
     const state = this._hass.states[mine ? t.climate : id];
     const active = state && ACTIVE.includes(state.state);
     const missing = !mine && !face && !state;
@@ -1778,7 +1811,7 @@ class FledgePanel extends HTMLElement {
       <span class="grip" aria-hidden="true"><ha-icon icon="mdi:drag-vertical"></ha-icon></span>
       <button class="pickrow" data-act="select" data-i="${i}" aria-label="${esc(this._name(id))}" aria-current="${i === this._sel}">
         <span class="ico ${active ? "active" : ""}"><ha-icon icon="${esc(this._icon(id))}"></ha-icon></span>
-        <span class="text"><span class="name">${esc(this._name(id))}</span><span class="sub">${esc(mine ? "Thermostat" : isFocus(id) ? "Pomodoro and busy · runs on the Nest" : face ? this._faceSaid(id) : id)}</span></span>
+        <span class="text"><span class="name">${esc(this._name(id))}</span><span class="sub">${esc(mine ? "Thermostat" : isFocus(id) ? "Pomodoro and busy · runs on the Nest" : isScenes(id) ? this._scenesSaid(id) : face ? this._faceSaid(id) : id)}</span></span>
         ${badge}
       </button>
     </div>`;
@@ -1831,6 +1864,7 @@ class FledgePanel extends HTMLElement {
     }
     if (isFace(id)) return this._faceDetail(id);
     if (isFocus(id)) return this._focusDetail(id);
+    if (isScenes(id)) return this._scenesDetail(id);
     const domain = domainOf(id);
     const friendly = this._hass.states[id]?.attributes.friendly_name || id;
     const wakes = this._draft.wake_device === id;
@@ -1900,6 +1934,48 @@ class FledgePanel extends HTMLElement {
         <div class="kv"><span class="muted">Press</span><span>Opens it; press again for its options</span></div>
         <div class="kv"><span class="muted">Hold, open</span><span>Starts, pauses or carries on; ends busy</span></div>
         <div class="kv"><span class="muted">Turn, open</span><span>Sets the length while ready; a minute on or off while it runs</span></div></div>
+      <div class="actions">${this._moves()}<span class="grow"></span>
+        <button class="btn text bad" data-act="remove">Remove</button></div>
+    </section>`;
+  }
+
+  // How many scenes a scenes card has, as its row says.
+  _scenesSaid(id) {
+    const n = this._draft.scenes[id]?.scenes?.length || 0;
+    return n ? `${n} scene${n === 1 ? "" : "s"}` : "No scenes yet";
+  }
+
+  // A scenes card: its name, its scenes in the order of its list, and
+  // whole rooms' to add at once.
+  _scenesDetail(id) {
+    const d = this._draft;
+    const chosen = (d.scenes[id] ||= { scenes: [] }).scenes;
+    const left = SCENES_MAX - chosen.length;
+    const named = (e) => this._hass.states[e]?.attributes.friendly_name || e;
+    const rows = chosen.map((e, i) => `<div class="actrow">
+        <span class="text"><span class="name">${esc(named(e))}</span><span class="sub">${esc(this._hass.states[e] ? e : `${e} · not in Home Assistant, so left out`)}</span></span>
+        <button class="icon" data-act="scenemove" data-i="${i}" data-by="-1" ${i === 0 ? "disabled" : ""} aria-label="Move ${esc(named(e))} earlier"><ha-icon icon="mdi:arrow-up"></ha-icon></button>
+        <button class="icon" data-act="scenemove" data-i="${i}" data-by="1" ${i === chosen.length - 1 ? "disabled" : ""} aria-label="Move ${esc(named(e))} later"><ha-icon icon="mdi:arrow-down"></ha-icon></button>
+        <button class="icon" data-act="sceneremove" data-i="${i}" aria-label="Remove ${esc(named(e))}"><ha-icon icon="mdi:close"></ha-icon></button>
+      </div>`).join("");
+    const rooms = left > 0 ? this._sceneRooms().map(([name, all]) => [name, all.filter((e) => !chosen.includes(e)).length]).filter(([, n]) => n) : [];
+    return `<section class="card detail" aria-label="Selected card">
+      <div class="who"><span class="ico big"><ha-icon icon="mdi:palette"></ha-icon></span>
+        <span class="text"><span class="name big">${esc(this._name(id))}</span><span class="sub">Several scenes on one card</span></span></div>
+      <div class="field"><label for="cardname">Name on the Nest</label>
+        <input id="cardname" type="text" maxlength="40" placeholder="Scenes" value="${esc(d.names[id] || "")}" data-input="name"></div>
+      <div><div class="muted small">On the ring</div>
+        <div class="kv"><span class="muted">Press</span><span>Opens the list; turn to a scene and press to run it</span></div>
+        <div class="kv"><span class="muted">Shows</span><span>The one of them run last</span></div></div>
+      <div class="group">
+        <div class="head2"><span class="muted small">Its scenes</span><span class="muted small">${chosen.length} of ${SCENES_MAX}</span></div>
+        ${rows || `<p class="muted small">None yet: add them one by one, or a whole room's.</p>`}
+        ${left > 0 ? this._entityField("sceneadd", "scene", "Add a scene", "") : ""}
+        ${rooms.length ? `<div class="muted small">Add a room's</div><div class="chips">${rooms.map(([name, n]) =>
+          `<button class="chipbtn plus" data-act="sceneroom" data-room="${esc(name)}">+ ${esc(name)} (${n})</button>`).join("")}</div>` : ""}
+        <p class="muted small">The Nest leaves a room's name off its scenes: "Bedroom - Evening" is Evening.</p>
+      </div>
+      <div class="kv"><span>Wake straight to this card</span>${this._switch("wakehere", d.wake_device === id, "Wake straight to this card")}</div>
       <div class="actions">${this._moves()}<span class="grow"></span>
         <button class="btn text bad" data-act="remove">Remove</button></div>
     </section>`;
@@ -2249,7 +2325,7 @@ class FledgePanel extends HTMLElement {
     let key = this._gkey;
     try {
       const preview = await this._hass.callWS({ type: "fledge/glance_preview", entry_id: t.entry_id, glance: this._glanceSent(),
-        night, weather: this._draft.weather || null, entities: this._entities().filter((id) => !isFace(id)) });
+        night, weather: this._draft.weather || null, entities: this._entities().filter((id) => !isOurs(id)) });
       this._gpreview = { ...preview, of };
       key = `${JSON.stringify(this._gpreview)} ${Math.floor(Date.now() / 60000)}`;
     } catch (err) {
@@ -2738,11 +2814,23 @@ class FledgePanel extends HTMLElement {
         <ha-icon icon="mdi:plus"></ha-icon></button>`;
   }
 
+  // A scenes card, offered while there are scenes to put on one.
+  _scenesOffer() {
+    const q = this._query.trim().toLowerCase();
+    if (q && !["scenes", "hue", "lights", "mood"].some((w) => w.startsWith(q) || q.startsWith(w))) return "";
+    if (!Object.keys(this._hass.states).some((e) => domainOf(e) === "scene")) return "";
+    return `<button class="pickrow faceoffer" data-act="addscenes">
+        <span class="ico"><ha-icon icon="mdi:palette"></ha-icon></span>
+        <span class="text"><span class="name">Scenes</span>
+          <span class="sub wrap">Several scenes on one card, a room's say, picked from a list. Hue scenes too.</span></span>
+        <ha-icon icon="mdi:plus"></ha-icon></button>`;
+  }
+
   // A new face card, a copy of the day's glance, after the others.
   _addFace() {
     const d = this._draft;
     const g = d.glance;
-    const id = newFaceId();
+    const id = newId(FACE);
     d.faces[id] = { layout: g.layout, lines: JSON.parse(JSON.stringify(g.lines || {})), big: g.big || null,
       big_label: g.big_label || null, colour: g.colour !== false, actions: [], hold: null };
     d.order.push(id);
@@ -2757,7 +2845,7 @@ class FledgePanel extends HTMLElement {
         <div class="head"><h2 id="addtitle">Add a card</h2><button class="icon" data-act="closeadd" aria-label="Close"><ha-icon icon="mdi:close"></ha-icon></button></div>
         <label class="hidden" for="search">Search</label>
         <input id="search" type="search" placeholder="Lights, speakers, cameras, scenes…" value="${esc(this._query)}" data-input="search" autocomplete="off">
-        <div class="results">${this._faceOffer()}${this._focusOffer()}${list.length ? `<div class="muted caps grouphead">Something to control</div>` : ""}${list.length ? list.map((c) => `<button class="pickrow" data-act="addone" data-id="${esc(c.id)}">
+        <div class="results">${this._faceOffer()}${this._focusOffer()}${this._scenesOffer()}${list.length ? `<div class="muted caps grouphead">Something to control</div>` : ""}${list.length ? list.map((c) => `<button class="pickrow" data-act="addone" data-id="${esc(c.id)}">
             <span class="ico"><ha-icon icon="${esc(c.icon)}"></ha-icon></span>
             <span class="text"><span class="name">${esc(c.name)}</span><span class="sub">${esc(c.id)}</span></span>
             <span class="muted small">${esc(KINDS[domainOf(c.id)] || "")}</span></button>`).join("")
@@ -2818,6 +2906,37 @@ class FledgePanel extends HTMLElement {
           this._gpreview = null;
           this._glanceRefresh();
         }
+        this._refresh();
+        return;
+      }
+      case "addscenes": {
+        const id = newId(SCENES);
+        d.scenes[id] = { scenes: [] };
+        d.order.push(id);
+        this._sel = d.order.length - 1;
+        this._adding = false;
+        this._refresh();
+        return;
+      }
+      case "scenemove": {
+        const chosen = d.scenes[d.order[this._sel]]?.scenes;
+        const i = Number(el.dataset.i);
+        const to = i + Number(el.dataset.by);
+        if (!chosen || to < 0 || to >= chosen.length) return;
+        const [moved] = chosen.splice(i, 1);
+        chosen.splice(to, 0, moved);
+        this._refresh();
+        return;
+      }
+      case "sceneremove":
+        d.scenes[d.order[this._sel]]?.scenes.splice(Number(el.dataset.i), 1);
+        this._refresh();
+        return;
+      case "sceneroom": {
+        const chosen = d.scenes[d.order[this._sel]]?.scenes;
+        const room = this._sceneRooms().find(([name]) => name === el.dataset.room)?.[1] || [];
+        if (!chosen) return;
+        chosen.push(...room.filter((e) => !chosen.includes(e)).slice(0, SCENES_MAX - chosen.length));
         this._refresh();
         return;
       }
@@ -2894,7 +3013,8 @@ class FledgePanel extends HTMLElement {
           delete d.names[id];
           if (this._gface === id) this._gface = null;
         }
-        if (isFocus(id)) delete d.names[id];
+        if (isScenes(id)) delete d.scenes[id];
+        if (isFocus(id) || isScenes(id)) delete d.names[id];
         this._sel = Math.min(this._sel, d.order.length - 1);
         break;
       }
@@ -3272,6 +3392,12 @@ class FledgePanel extends HTMLElement {
       const busy = this._draft.focus.busy_when;
       if (value && !busy.includes(value)) busy.push(value);
       this._render();
+      return;
+    }
+    if (key === "sceneadd") {
+      const chosen = this._draft.scenes[this._draft.order[this._sel]]?.scenes;
+      if (chosen && value && !chosen.includes(value) && chosen.length < SCENES_MAX) chosen.push(value);
+      this._refresh();
       return;
     }
     if (key === "faceact") {

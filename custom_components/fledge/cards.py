@@ -520,6 +520,9 @@ def fan(state: State, limits: Mapping[str, Any] | None = None) -> dict[str, Any]
             out["preset"] = current if current in presets else None
     return out
 
+# The most options a select's card lists.
+MAX_OPTIONS = 12
+
 
 def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | None = None,
          limits: Mapping[str, Any] | None = None, cameras: Mapping[str, Any] | None = None,
@@ -540,7 +543,7 @@ def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | No
     if domain in CHOICES:
         return {"kind": "options", "id": state.entity_id, "name": _name(state),
                 "icon": state.attributes.get("icon") or "",
-                "options": [str(o) for o in state.attributes.get("options") or []][:12], "current": state.state}
+                "options": [str(o) for o in state.attributes.get("options") or []][:MAX_OPTIONS], "current": state.state}
     if domain == "cover":
         position = state.attributes.get("current_position")
         return {"kind": "cover", "id": state.entity_id, "name": _name(state), "icon": state.attributes.get("icon") or "",

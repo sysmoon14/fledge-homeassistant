@@ -35,6 +35,7 @@ Open, a press shows its options and a long press does its main action:
 | **Option (select)** | its options | through them | | e.g. the Nest's hot water boost |
 | **Blind, cover** | how open | the position | open / close | open, close |
 | **Scene, script, button** | opens it | | runs it | Run |
+| **Scenes** | its list of scenes | through them | | up to 12 scenes, a press runs one; the card shows the one run last |
 | **Face** | a glance face of its own | | the action you chose | Back, then up to four actions: scenes, scripts and buttons run, lights and switches toggle |
 | **Camera** | a fresh picture | | | its latest still fills the card |
 | **Alarm** | its state | the option, or each digit of the code | | arm (its modes, named as you like), Disarm or Cancel; the code entered on the ring |
@@ -74,6 +75,11 @@ big number, your next event or a battery) with actions on its ring: in the
 panel, **Add a card**, then **A glance face**, and design it on the Glance tab.
 See [Face cards](https://sysmoon14.github.io/fledge/docs/cards.html#face-cards). Ring limits and face cards need the
 thermostat on Fledge v0.10.0 or later; limits on the Nest's own card, v0.10.1.
+
+**Scenes cards.** Several scenes on one card, a room's say: **Add a card**, then
+**Scenes**, and add them one by one or a whole room's at once (a Hue room's, or
+an area's). The Nest leaves the room's name off each, so "Bedroom - Evening" is
+Evening. Any thermostat on Fledge v0.4.9 or later shows them.
 
 What you open stays open until you go back with its options' Back (a long
 press on the cards themselves puts the screen away); left alone, the screen

@@ -37,10 +37,10 @@ from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import alerts, art, cards, faces, focus, glance, panel, schedule
+from . import alerts, art, cards, faces, focus, glance, panel, scenes, schedule
 from .feeds import Feeds
 from .config_flow import thermostats
-from .const import (PROTOCOL_FAN, CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, SENSED_TOPICS, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
+from .const import (PROTOCOL_FAN, CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_SCENES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, SENSED_TOPICS, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
                     CONF_SERIAL, CONF_WAKE, CONF_WAKE_DEVICE, TOPIC_PREFIX, WAKE_CHOOSER)
 
 _LOGGER = logging.getLogger(__name__)
@@ -389,6 +389,24 @@ class Thermostat:
     def faces(self) -> dict[str, dict[str, Any]]:
         """The glance faces among the cards, by id, their settings filled in."""
         return faces.kept(self.entry.options.get(CONF_FACES), self.entities)
+
+    @property
+    def scenes(self) -> dict[str, dict[str, Any]]:
+        """The scenes cards among the cards, by id."""
+        return scenes.kept(self.entry.options.get(CONF_SCENES), self.entities)
+
+    def scenes_card(self, card_id: str, chosen: dict[str, Any], given: str | None = None) -> dict[str, Any]:
+        """A scenes card as the Nest takes it."""
+        return scenes.card(card_id, chosen, self.hass.states.get, self._rooms_of, given)
+
+    def _rooms_of(self, entity_id: str) -> list[str]:
+        """What a scene's name may start with: its device's (a Hue room) or
+        its area's."""
+        entry = er.async_get(self.hass).async_get(entity_id)
+        device = dr.async_get(self.hass).async_get(entry.device_id) if entry and entry.device_id else None
+        area_id = entry and (entry.area_id or (device and device.area_id))
+        area = ar.async_get(self.hass).async_get_area(area_id) if area_id else None
+        return [name for name in (device and (device.name_by_user or device.name), area and area.name) if name]
 
     def face_card(self, face_id: str, face: dict[str, Any], shared: dict[str, Any] | None = None,
                   given: str | None = None, weather: Any = False, entities: list[str] | None = None) -> dict[str, Any]:
@@ -742,8 +760,9 @@ class Thermostat:
             # chosen light group's own lights, listed on its card.
             weather = [self.entry.options[CONF_WEATHER]] if self.entry.options.get(CONF_WEATHER) else []
             # A face's actions too: a switched one shows whether it's on.
-            followed = [e for e in self.entities if not faces.is_face(e) and not focus.is_focus(e)]
-            following = sorted({*followed, *self._members(), *faces.entities(self.faces), *weather, "sun.sun"})
+            followed = [e for e in self.entities if not faces.is_ours(e)]
+            following = sorted({*followed, *self._members(), *faces.entities(self.faces),
+                                *scenes.entities(self.scenes), *weather, "sun.sun"})
         # Rooms on the dials (#26): their sensors, held as the glance's lines are.
         sensors = sorted({row["entity"] for rows in (self.entry.options.get(CONF_ROOMS) or {}).values()
                           for row in rows if isinstance(row, dict) and row.get("entity")})
@@ -775,6 +794,8 @@ class Thermostat:
                             options.get(CONF_THERMOSTAT, 0), options.get(CONF_ALARMS),
                             {**{face_id: self.face_card(face_id, face, given=(options.get(CONF_NAMES) or {}).get(face_id))
                                 for face_id, face in self.faces.items()},
+                             **{card_id: self.scenes_card(card_id, chosen, (options.get(CONF_NAMES) or {}).get(card_id))
+                                for card_id, chosen in self.scenes.items()},
                              **({focus.FOCUS_ID: focus.card(self.focus, (options.get(CONF_NAMES) or {}).get(focus.FOCUS_ID))}
                                 if self.focus else {})},
                              options.get(CONF_LIMITS), self.hass.config.units.temperature_unit,
@@ -1051,7 +1072,10 @@ class Thermostat:
             return
         allowed = [*self.entities, *self._members(), *faces.entities(self.faces)]
         limits = cards.with_members(self.entry.options.get(CONF_LIMITS), self.hass.states.get)
-        call = cards.command(payload, allowed, self.hass.states.get, limits) if isinstance(payload, dict) else None
+        call = None
+        if isinstance(payload, dict):
+            call = (scenes.command(payload, self.scenes, self.hass.states.get, self._rooms_of)
+                    if scenes.is_scenes(payload.get("id")) else cards.command(payload, allowed, self.hass.states.get, limits))
         if call is None:
             _LOGGER.warning("Ignoring a command from the thermostat it may not give: %s", cards.redacted(payload))
             return

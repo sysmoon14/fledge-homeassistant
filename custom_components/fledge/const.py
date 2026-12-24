@@ -74,6 +74,10 @@ CONF_SHOW_SETTINGS = "show_settings"
 # sensor, "name": on the Nest (blank: the sensor's), "colour": 0-2}.
 CONF_ROOMS = "rooms"
 FACE_DOMAIN = "fledge_face"
+# Scenes cards, several scenes on one, by their id in CONF_ENTITIES
+# (SCENES_DOMAIN.<key>, never a real entity): each its "scenes", in order.
+CONF_SCENES = "scenes"
+SCENES_DOMAIN = "fledge_scenes"
 # The Focus card (protocol 16): its id in CONF_ENTITIES (FOCUS_DOMAIN.focus,
 # never a real entity) and its settings (focus.SCHEMA).
 CONF_FOCUS = "focus"
