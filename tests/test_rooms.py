@@ -3,7 +3,7 @@
 import json
 
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_mqtt_message
 
 from custom_components.fledge import cards
 from custom_components.fledge.config_flow import options_from
@@ -81,9 +81,10 @@ async def test_the_cards_carry_rooms_and_follow_their_sensors(hass: HomeAssistan
         return json.loads(sent[-1])
 
     assert last()["cards"][0]["rooms"] == [{"name": "Kitchen", "current": 17.0, "colour": "#F0E442"}]
+    async_fire_mqtt_message(hass, f"nestlocal/{SERIAL}/near", "ON")
     hass.states.async_set("sensor.kitchen", "16.4", {"friendly_name": "Kitchen", "unit_of_measurement": "°C"})
     await hass.async_block_till_done()
-    assert last()["cards"][0]["rooms"][0]["current"] == 16.4, "the first change goes at once"
+    assert last()["cards"][0]["rooms"][0]["current"] == 16.4, "somebody there: the first change goes at once"
 
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": "fledge/save", "entry_id": entry.entry_id, "entities": ["climate.hall"],

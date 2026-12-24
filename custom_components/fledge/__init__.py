@@ -2,7 +2,8 @@
 
 The thermostat (nestlocal) shows whatever cards are retained on
 nestlocal/<serial>/set/ui, and asks for changes on nestlocal/<serial>/ui/
-command. This keeps the cards up to date as the chosen devices change, and
+command. This keeps the cards up to date as the chosen devices change (what
+only drifts, once somebody is at the Nest: any message wakes it), and
 carries out the commands: only for those devices, and only the ways
 cards.command allows.
 """
@@ -38,7 +39,7 @@ from homeassistant.util import dt as dt_util
 from . import art, cards, faces, focus, glance, panel, schedule
 from .feeds import Feeds
 from .config_flow import thermostats
-from .const import (PROTOCOL_FAN, CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
+from .const import (PROTOCOL_FAN, CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, SENSED_TOPICS, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
                     CONF_SERIAL, CONF_WAKE, CONF_WAKE_DEVICE, TOPIC_PREFIX, WAKE_CHOOSER)
 
 _LOGGER = logging.getLogger(__name__)
@@ -211,6 +212,14 @@ LINES_EVERY = 15
 # How often the glance's calendars are asked for their coming events.
 EVENTS_EVERY = timedelta(minutes=5)
 
+# What only drifts (cards.lasting: a room's temperature, a light's colour)
+# reaches the Nest at most this often while nobody's there, in seconds: each
+# message wakes it, and a house drifts all day and night.
+QUIET_EVERY = 300
+# How long after its sensors or its ring last said so somebody is still
+# taken to be at the Nest, in seconds.
+ABOUT = 120
+
 # How long an alarm has to change state after a command before it's taken
 # that it didn't (Alarmo, given a wrong code, says nothing).
 ALARM_ANSWER = 3
@@ -242,7 +251,17 @@ class Thermostat:
         self.tries: dict[str, cards.Tries] = {}
         # Each media player's picture as last sent: its entity_picture, or None.
         self.art: dict[str, str | None] = {}
+        # The cards as last sent, as text and as they were, and when
+        # (monotonic seconds).
         self.last: str | None = None
+        self.shown: dict[str, Any] | None = None
+        self._sent_at = 0.0
+        # When somebody was last at the Nest, whether its screen is kept on
+        # (the Keep screen on switch), and the end of the wait for changes
+        # held until somebody is, if there are any (QUIET_EVERY).
+        self._seen = -math.inf
+        self.screen_on = False
+        self._held: Any = None
         self._unsubscribe: list[Any] = []
         self._tracking: Any = None
         self._publisher = Debouncer(hass, _LOGGER, cooldown=0.2, immediate=True, function=self._publish)
@@ -279,6 +298,10 @@ class Thermostat:
             self._unsubscribe.append(async_track_state_change_event(self.hass, sensors, self._line_changed))
         self._unsubscribe.append(await mqtt.async_subscribe(self.hass, self.command_topic, self._command))
         self._unsubscribe.append(await mqtt.async_subscribe(self.hass, self.protocol_topic, self._protocol))
+        for topic in SENSED_TOPICS:
+            self._unsubscribe.append(await mqtt.async_subscribe(
+                self.hass, topic.format(prefix=TOPIC_PREFIX, serial=self.serial), self._sensed))
+        self.focus_feed.listeners.append(self._catch_up)
         self._unsubscribe.append(self.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._device_changed))
         # A build from before it said: older than this integration needs.
         self._unsubscribe.append(async_call_later(self.hass, 60, self._check_protocol))
@@ -542,11 +565,53 @@ class Thermostat:
             unsubscribe()
         if self._tracking:
             self._tracking()
+        self._unhold()
         self._publisher.async_shutdown()
         self._lines.async_shutdown()
 
     @callback
     def _changed(self, event: Event) -> None:
+        self.hass.async_create_task(self._publisher.async_call())
+
+    # Who's at the Nest, and what waits until somebody is.
+
+    @callback
+    def _sensed(self, message: mqtt.ReceiveMessage) -> None:
+        if message.payload == "ON" and not message.retain:
+            self._somebody()
+
+    @callback
+    def _somebody(self) -> None:
+        """Somebody at the Nest: what waited for them goes now."""
+        self._seen = time.monotonic()
+        self._catch_up()
+
+    @callback
+    def keep_on(self, on: bool) -> None:
+        """Its screen kept on, or no longer (the Keep screen on switch)."""
+        self.screen_on = on
+        self._catch_up()
+
+    def _about(self) -> bool:
+        """Whether somebody may be looking at the Nest: they were at it just
+        now, its screen is kept on, or its Focus timer runs."""
+        focusing = (self.focus_feed.state or {}).get("state") not in (None, "ready")
+        return focusing or self.screen_on or time.monotonic() - self._seen < ABOUT
+
+    @callback
+    def _catch_up(self) -> None:
+        if self._held is not None and self._about():
+            self.hass.async_create_task(self._publisher.async_call())
+
+    @callback
+    def _unhold(self) -> None:
+        if self._held is not None:
+            self._held()
+            self._held = None
+
+    @callback
+    def _held_long_enough(self, _now: Any) -> None:
+        self._held = None
         self.hass.async_create_task(self._publisher.async_call())
 
     def _members(self) -> list[str]:
@@ -602,10 +667,7 @@ class Thermostat:
             self.night = night
             for listener in list(self.night_listeners):
                 listener()
-        payload = json.dumps(shown, separators=(",", ":"))
-        if payload != self.last:
-            self.last = payload
-            await mqtt.async_publish(self.hass, self.cards_topic, payload, retain=True)
+        await self._send_cards(cards.in_place(shown, self.shown))
         # The battery faces' pictures, each on its own key: sent as it's
         # chosen or changed, cleared once it's no longer wanted.
         wanted = {cell["picture"]: cell["image"] for cell in (
@@ -633,6 +695,24 @@ class Thermostat:
             if entity not in self.art or self.art[entity] != picture:
                 self.art[entity] = picture
                 self.hass.async_create_task(self._send_art(entity, picture))
+
+    async def _send_cards(self, shown: dict[str, Any]) -> None:
+        """The cards, if they aren't as last sent. What only drifted waits
+        while nobody's there: for them, for another change to go with, or
+        for QUIET_EVERY to pass."""
+        payload = json.dumps(shown, separators=(",", ":"))
+        if payload == self.last:
+            self._unhold()
+            return
+        left = QUIET_EVERY - (time.monotonic() - self._sent_at)
+        if (self.shown is not None and left > 0 and not self._about()
+                and cards.lasting(shown) == cards.lasting(self.shown)):
+            if self._held is None:
+                self._held = async_call_later(self.hass, left, self._held_long_enough)
+            return
+        self._unhold()
+        self.last, self.shown, self._sent_at = payload, shown, time.monotonic()
+        await mqtt.async_publish(self.hass, self.cards_topic, payload, retain=True)
 
     async def _send_art(self, entity: str, picture: str | None) -> None:
         """A media player's album art, shrunk for the thermostat, or none."""
@@ -784,6 +864,7 @@ class Thermostat:
 
     @callback
     def _command(self, message: mqtt.ReceiveMessage) -> None:
+        self._somebody()
         try:
             payload = json.loads(message.payload)
         except (TypeError, ValueError):

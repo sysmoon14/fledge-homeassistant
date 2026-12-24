@@ -106,6 +106,9 @@ DOMAINS = [*SWITCHED, "climate", "media_player", *RUN, "camera", *CHOICES, "cove
 # The cards the thermostat shows (retained) and what it asks for.
 CARDS_TOPIC = "{prefix}/{serial}/set/ui"
 COMMAND_TOPIC = "{prefix}/{serial}/ui/command"
+# Somebody at the Nest, by its own sensors: ON (not retained) at each motion
+# in view, and each time someone comes close.
+SENSED_TOPICS = ("{prefix}/{serial}/motion", "{prefix}/{serial}/near")
 # What of the cards the thermostat's build understands (retained).
 PROTOCOL_TOPIC = "{prefix}/{serial}/ui/protocol"
 # What this integration needs of it: nestlocal's ui::PROTOCOL; with an

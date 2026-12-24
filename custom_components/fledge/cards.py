@@ -641,6 +641,65 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
     return out
 
 
+# A light's colour, as Adaptive Lighting moves it all day.
+COLOURS = ("rgb", "kelvin", "hue")
+
+
+def _less(one: Mapping[str, Any], *left_out: str) -> dict[str, Any]:
+    return {k: v for k, v in one.items() if k not in left_out}
+
+
+def lasting(shown: Mapping[str, Any]) -> dict[str, Any]:
+    """The cards less what drifts by itself, which nobody misses while
+    they're not at the Nest: a thermostat's temperature now, the other
+    rooms' on its dial, and lights' colours. Not what's set or switched, a
+    brightness included. The same for two payloads: they differ by no more
+    than that."""
+    def one(card: Mapping[str, Any]) -> dict[str, Any]:
+        out = _less(card, "current") if card.get("kind") == "climate" else dict(card)
+        if "rooms" in out:
+            out["rooms"] = [_less(room, "current") for room in out["rooms"]]
+        if out.get("kind") == "lights":
+            out.update({k: [_less(light, *COLOURS) for light in out.get(k) or []] for k in ("lights", "members")})
+        return out
+
+    out = {**shown, "cards": [one(card) for card in shown["cards"]]}
+    if "thermostat_rooms" in out:
+        out["thermostat_rooms"] = [_less(room, "current") for room in out["thermostat_rooms"]]
+    return out
+
+
+# How far a track's place may be from where the Nest has counted it to
+# before it's told again, in seconds.
+TRACK_MOVED = 2
+
+
+def _same_place(one: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
+    """Whether a media player's card is where the Nest, counting on from the
+    card `before`, already has its track."""
+    if any(one[k] != before.get(k) for k in ("state", "title", "artist", "duration")):
+        return False
+    was, now = ((c.get("position"), c.get("position_at")) for c in (before, one))
+    if not isinstance(was[0], (int, float)) or not isinstance(now[0], (int, float)):
+        return False
+    if one["state"] != "playing":
+        return abs(now[0] - was[0]) <= TRACK_MOVED
+    if was[1] is None or now[1] is None:
+        return False
+    return abs((now[1] - now[0]) - (was[1] - was[0])) <= TRACK_MOVED
+
+
+def in_place(shown: Mapping[str, Any], before: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The cards with each track's place as it was in `before`, those last
+    sent, where the Nest has counted on to the same: a player saying where
+    it is every few seconds changes nothing."""
+    played = {c["id"]: c for c in (before or {}).get("cards", []) if c.get("kind") == "media"}
+    return {**shown, "cards": [
+        {**c, "position": played[c["id"]]["position"], "position_at": played[c["id"]]["position_at"]}
+        if c.get("kind") == "media" and c["id"] in played and _same_place(c, played[c["id"]]) else c
+        for c in shown["cards"]]}
+
+
 @dataclass
 class Call:
     """A Home Assistant action to carry out."""

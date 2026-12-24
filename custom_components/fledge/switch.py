@@ -57,10 +57,12 @@ class KeepScreenOn(FledgeEntity, SwitchEntity, RestoreEntity):
     async def async_added_to_hass(self) -> None:
         last = await self.async_get_last_state()
         self._attr_is_on = last is not None and last.state == "on"
+        self.thermostat.keep_on(self._attr_is_on)
 
     async def _set(self, on: bool) -> None:
         await mqtt.async_publish(self.hass, self.topic, "ON" if on else "OFF", retain=True)
         self._attr_is_on = on
+        self.thermostat.keep_on(on)
         self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
