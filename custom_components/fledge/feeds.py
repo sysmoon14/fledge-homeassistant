@@ -20,6 +20,7 @@ from typing import Any
 from homeassistant.components import mqtt
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, UnitOfTemperature
 from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 
@@ -196,7 +197,23 @@ class Feeds:
         if not always and self._sent.get(topic) == payload:
             return
         self._sent[topic] = payload
-        await mqtt.async_publish(self.hass, topic, payload, retain=retain)
+        try:
+            await mqtt.async_publish(self.hass, topic, payload, retain=retain)
+        except HomeAssistantError as err:
+            # MQTT is down: sent again once it's back (async_send_again).
+            _LOGGER.debug("Not sent on %s: %s", topic, err)
+            if self._sent.get(topic) == payload:
+                del self._sent[topic]
+
+    async def async_send_again(self) -> None:
+        """All of it, whatever was sent: MQTT is back, and the broker may
+        have missed some, or kept none of it."""
+        self._sent.clear()
+        await self.async_send_time_zone()
+        if self.weather or self.thermometer:
+            await self.async_send_weather()
+        if self.room:
+            await self.async_send_room()
 
     # The time zone.
 

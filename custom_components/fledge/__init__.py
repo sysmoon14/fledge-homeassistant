@@ -264,7 +264,8 @@ class Thermostat:
         self.serial = serial
         # Wrong alarm codes from this thermostat, by alarm.
         self.tries: dict[str, cards.Tries] = {}
-        # Each media player's picture as last sent: its entity_picture, or None.
+        # Each media player's picture as last sent: its entity_picture, or
+        # None; "" is one to send whatever it is (_connected).
         self.art: dict[str, str | None] = {}
         # Each camera: whether it was there, when a still was last asked of
         # it (monotonic seconds), and those being taken, each with whether
@@ -323,6 +324,7 @@ class Thermostat:
             self._unsubscribe.append(await mqtt.async_subscribe(
                 self.hass, topic.format(prefix=TOPIC_PREFIX, serial=self.serial), self._sensed))
         self.focus_feed.listeners.append(self._catch_up)
+        self._unsubscribe.append(mqtt.async_subscribe_connection_status(self.hass, self._connected))
         self._unsubscribe.append(self.hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._device_changed))
         # A build from before it said: older than this integration needs.
         self._unsubscribe.append(async_call_later(self.hass, 60, self._check_protocol))
@@ -350,8 +352,8 @@ class Thermostat:
         if seen.get(self.serial) == self.version:
             return
         _LOGGER.info("Fledge %s: asking thermostat %s to check for its update", self.version, self.serial)
-        await mqtt.async_publish(self.hass, CHECK_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial), "PRESS")
-        await store.async_save({**seen, self.serial: self.version})
+        if await self._tell(CHECK_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial), "PRESS", retain=False):
+            await store.async_save({**seen, self.serial: self.version})
 
     @callback
     def _link(self) -> None:
@@ -603,6 +605,29 @@ class Thermostat:
     def _changed(self, event: Event) -> None:
         self.hass.async_create_task(self._publisher.async_call())
 
+    async def _tell(self, topic: str, payload: str | bytes, retain: bool = True) -> bool:
+        """Something for the Nest, kept by the broker; whether it went. With
+        MQTT down it doesn't, and goes once it's back (_connected)."""
+        try:
+            await mqtt.async_publish(self.hass, topic, payload, retain=retain)
+        except HomeAssistantError as err:
+            _LOGGER.debug("Not sent on %s: %s", topic, err)
+            return False
+        return True
+
+    @callback
+    def _connected(self, up: bool) -> None:
+        """MQTT is back: the cards, their pictures, the weather and the room
+        again, whatever was sent. The broker may have missed some while it
+        was away, or kept none of it."""
+        if not up:
+            return
+        self.last = self.shown = None
+        self.art = dict.fromkeys(self.art, "")
+        self._cameras.clear()
+        self.hass.async_create_task(self._publisher.async_call())
+        self.hass.async_create_task(self.feeds.async_send_again())
+
     # Who's at the Nest, and what waits until somebody is.
 
     @callback
@@ -711,8 +736,8 @@ class Thermostat:
         wanted = {cell["picture"]: cell["image"] for cell in (
             (holder.get("glance") or {}).get("battery") or {} for holder in (shown, *shown["cards"])) if cell.get("picture")}
         for key in [k for k in self.art if k.startswith("battery:") and k not in wanted]:
-            del self.art[key]
-            await mqtt.async_publish(self.hass, ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=key), b"", retain=True)
+            if await self._tell(ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=key), b""):
+                self.art.pop(key, None)
         for key, image in wanted.items():
             if self.art.get(key) != image:
                 self.art[key] = image
@@ -752,7 +777,8 @@ class Thermostat:
             return
         self._unhold()
         self.last, self.shown, self._sent_at = payload, shown, time.monotonic()
-        await mqtt.async_publish(self.hass, self.cards_topic, payload, retain=True)
+        if not await self._tell(self.cards_topic, payload) and self.last == payload:
+            self.last = self.shown = None
 
     async def _send_art(self, entity: str, picture: str | None) -> None:
         """A media player's album art, shrunk for the thermostat, or none."""
@@ -778,8 +804,14 @@ class Thermostat:
             return  # the track changed again meanwhile
         if png:
             _LOGGER.debug("Album art for %s: %d bytes sent to the thermostat", entity, len(png))
-        topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=entity)
-        await mqtt.async_publish(self.hass, topic, png or b"", retain=True)
+        await self._send_kept(entity, picture, png)
+
+    async def _send_kept(self, key: str, picture: str | None, png: bytes | None) -> None:
+        """A picture for the broker to keep, or none; to send again if it
+        didn't go."""
+        topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=key)
+        if not await self._tell(topic, png or b"") and self.art.get(key) == picture:
+            self.art[key] = ""
 
     async def _send_picture(self, key: str, image: str) -> None:
         """A battery face's picture, shrunk for the thermostat, or none if
@@ -790,8 +822,7 @@ class Thermostat:
             _LOGGER.warning("Fledge: no picture to show from %s", image)
         if self.art.get(key) != image:
             return  # changed again meanwhile
-        topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=key)
-        await mqtt.async_publish(self.hass, topic, png or b"", retain=True)
+        await self._send_kept(key, image, png)
 
     async def _image(self, image: str) -> bytes | None:
         """A picture's bytes: one uploaded to Home Assistant
@@ -889,7 +920,7 @@ class Thermostat:
                 if camera not in self._taking:
                     return  # unloaded meanwhile
                 if png:
-                    await mqtt.async_publish(self.hass, topic, png, retain=True)
+                    await self._tell(topic, png)
                 again = self._taking.get(camera, False)
         finally:
             self._taking.pop(camera, None)
