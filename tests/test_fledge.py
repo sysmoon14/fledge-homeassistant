@@ -1903,7 +1903,7 @@ async def test_call_for_hot_water_keeps_asking_while_on_and_says_off_once(hass: 
     asks = lambda: [json.loads(c.args[1]) for c in mqtt_mock.async_publish.call_args_list if c.args[0] == topic]
 
     async def tick():
-        freezer.tick(timedelta(seconds=241))
+        freezer.tick(timedelta(seconds=121))
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
@@ -1921,10 +1921,40 @@ async def test_call_for_hot_water_keeps_asking_while_on_and_says_off_once(hass: 
     await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
     assert asks() == [{"on": True, "lease": 600}]
     await tick()
-    assert asks()[-1] == {"on": True, "lease": 600} and len(asks()) == 2, "renewed every four minutes"
+    assert asks()[-1] == {"on": True, "lease": 600} and len(asks()) == 2, "renewed every two minutes"
 
     await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
     assert asks()[-1] == {"on": False, "lease": 600}
     n = len(asks())
     await tick()
     assert len(asks()) == n, "off is said once"
+
+
+async def test_with_any_one_ask_lost_the_hot_water_stays_on(hass: HomeAssistant, mqtt_mock, freezer) -> None:
+    """The Nest moves its boost on only from an ask in the second half of the
+    lease (hotwater.rs), so one must still reach it there when another is lost."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL},
+                            options={"entities": [], "wake": "chooser"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    async_fire_mqtt_message(hass, f"nestlocal/{SERIAL}/state", json.dumps({"has_hot_water_control": True,
+                                                                           "hot_water_boost_end": None}))
+    await hass.async_block_till_done()
+    [switch] = [e for e in hass.states.async_entity_ids("switch") if e.endswith("call_for_hot_water")]
+    topic = f"nestlocal/{SERIAL}/set/call_for_hot_water"
+    count = lambda: sum(c.args[0] == topic for c in mqtt_mock.async_publish.call_args_list)
+    start = dt_util.utcnow().timestamp()
+    asked = []  # when each ask went, seconds from the first
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    while (now := dt_util.utcnow().timestamp() - start) < 3600:
+        asked += [now] * (count() - len(asked))
+        freezer.tick(timedelta(seconds=10))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    lease = const.ASK_LEASE
+    for lost in asked[1:]:
+        ends = lease
+        for ask in asked[1:]:
+            assert ask < ends, f"the hot water went off at {ends}, the ask at {lost} lost"
+            if ask != lost and ends - ask < lease / 2:
+                ends = ask + lease

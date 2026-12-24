@@ -7,7 +7,8 @@ own schedule by itself.
 
 Call for hot water: on keeps the thermostat's hot water on, through its own
 boost, for as long as the switch is on; off turns it off. The ask is sent
-again every few minutes while on; if Home Assistant stops, the boost runs
+again every two minutes while on, more often than heat's, as the Nest heeds
+only those in the second half of the last one's time; if Home Assistant stops, the boost runs
 out within ASK_LEASE seconds.
 """
 
@@ -27,7 +28,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import (ASK_EVERY, ASK_LEASE, CALL_FOR_HEAT_TOPIC, CALL_FOR_HOT_WATER_TOPIC, CONF_SERIAL, SCREEN_ON_TOPIC, STATE_TOPIC,
+from .const import (ASK_EVERY, ASK_LEASE, CALL_FOR_HEAT_TOPIC, CALL_FOR_HOT_WATER_TOPIC, CONF_SERIAL, HOT_WATER_EVERY, SCREEN_ON_TOPIC, STATE_TOPIC,
                     TOPIC_PREFIX)
 from . import focus
 from .entity import FledgeEntity
@@ -165,7 +166,7 @@ class CallForHotWater(FledgeEntity, SwitchEntity, RestoreEntity):
         last = await self.async_get_last_state()
         self._attr_is_on = last is not None and last.state == "on"
         self.async_on_remove(await mqtt.async_subscribe(self.hass, self.state_topic, self._state))
-        self.async_on_remove(async_track_time_interval(self.hass, self._renew, timedelta(seconds=ASK_EVERY)))
+        self.async_on_remove(async_track_time_interval(self.hass, self._renew, timedelta(seconds=HOT_WATER_EVERY)))
 
     @callback
     def _state(self, msg) -> None:

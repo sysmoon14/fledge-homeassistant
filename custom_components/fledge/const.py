@@ -231,8 +231,11 @@ ART_TOPIC = "{prefix}/{serial}/set/art/{entity}"
 # the lease, so one lost doesn't end it. Each wakes the Nest.
 STATE_TOPIC = "{prefix}/{serial}/state"
 CALL_FOR_HEAT_TOPIC = "{prefix}/{serial}/set/call_for_heat"
-# Call for hot water (nestlocal's hotwater.rs): the same lease, renewed as often
-# (the Nest moves its boost on once less than half of it is left: every other ask).
+# Call for hot water (nestlocal's hotwater.rs): the same lease, renewed every
+# HOT_WATER_EVERY while on. The Nest moves its boost's end on only once less
+# than half the lease is left (each move is a write), so two asks must fall in
+# that half for one lost not to leave a gap with no hot water.
 CALL_FOR_HOT_WATER_TOPIC = "{prefix}/{serial}/set/call_for_hot_water"
 ASK_LEASE = 600
 ASK_EVERY = 240
+HOT_WATER_EVERY = 120
