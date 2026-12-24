@@ -52,7 +52,7 @@ async def test_what_mqtt_missed_goes_again_once_it_s_back(hass: HomeAssistant, m
     everything = ["art/camera.door", "art/media_player.speaker", "outdoor_humidity", "outdoor_temperature", "time_zone",
                   "ui", "weather"]
     with (patch("homeassistant.components.camera.async_get_image", return_value=CameraImage("image/jpeg", _jpeg())),
-          patch("custom_components.fledge.Thermostat._picture", return_value=_jpeg())):
+          patch("custom_components.fledge.Thermostat.async_picture", return_value=_jpeg())):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await later()
         assert sent() == sorted([*everything, "check_update"])

@@ -37,7 +37,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
-from . import art, cards, faces, focus, glance, panel, schedule
+from . import alerts, art, cards, faces, focus, glance, panel, schedule
 from .feeds import Feeds
 from .config_flow import thermostats
 from .const import (PROTOCOL_FAN, CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, SENSED_TOPICS, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
@@ -100,8 +100,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
     async def notify(call: ServiceCall) -> ServiceResponse:
         tag = call.data.get("tag") or uuid.uuid4().hex[:8]
-        for thermostat in running(call):
-            await thermostat.async_notify(tag, call.data)
+        chosen = running(call)
+        picture = alerts.Picture(hass, call.data, chosen) if call.data.get("camera") or call.data.get("image") else None
+        await asyncio.gather(*(thermostat.async_notify(tag, call.data, picture) for thermostat in chosen))
+        if picture is not None:
+            picture.async_start()
         return {"tag": tag}
 
     async def dismiss(call: ServiceCall) -> None:
@@ -259,6 +262,8 @@ class Thermostat:
         # answer is taken (monotonic seconds): an answer to any other, from
         # whoever else can publish to the broker, fires nothing.
         self.notifications: dict[str, float] = {}
+        # The one showing, by tag, and its picture, if it has one to come.
+        self._alert: tuple[str, alerts.Picture] | None = None
         self.entities: list[str] = list(entry.options.get(CONF_ENTITIES, []))
         self.serial = serial
         # Wrong alarm codes from this thermostat, by alarm.
@@ -587,6 +592,7 @@ class Thermostat:
         # A picture still being fetched isn't sent.
         self.art.clear()
         self._taking.clear()
+        self._alert_over()
         self._publisher.async_shutdown()
         self._lines.async_shutdown()
 
@@ -873,7 +879,7 @@ class Thermostat:
                 return None
         return await self.hass.async_add_executor_job(read)
 
-    async def _still(self, camera: str, warn: bool = False) -> bytes | None:
+    async def async_still(self, camera: str, warn: bool = False) -> bytes | None:
         """A camera's picture now, about display-sized, as JPEG, or None.
         `warn`: say why there's none (a notification's), not only in debug."""
         from homeassistant.components.camera import async_get_image
@@ -890,7 +896,7 @@ class Thermostat:
             return None
         return await self._screen(camera, image.content, log)
 
-    async def _picture(self, entity: str) -> bytes | None:
+    async def async_picture(self, entity: str) -> bytes | None:
         """An image entity's picture, display-sized, as JPEG, or None."""
         from homeassistant.components.image import async_get_image
         try:
@@ -930,7 +936,7 @@ class Thermostat:
         try:
             while again:
                 self._taking[camera] = False
-                png = await self._still(camera)
+                png = await self.async_still(camera)
                 if camera not in self._taking:
                     return  # unloaded meanwhile
                 if png:
@@ -939,22 +945,14 @@ class Thermostat:
         finally:
             self._taking.pop(camera, None)
 
-    async def async_notify(self, tag: str, data: dict[str, Any]) -> None:
-        """A notification on the thermostat's screen, with the camera's
-        picture now if one is named, else the image entity's. With neither
-        (or none to be had), the Nest shows its icon, title and message."""
-        picture = None
-        png = None
-        if camera := data.get("camera"):
-            png = await self._still(camera, warn=True)
-        if not png and (image := data.get("image")):
-            png = await self._picture(image)
-        if png:
-            picture = f"alert:{tag}"
-            topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=picture)
-            await mqtt.async_publish(self.hass, topic, png)
+    async def async_notify(self, tag: str, data: dict[str, Any], picture: alerts.Picture | None = None) -> None:
+        """A notification on the thermostat's screen: its icon, title and
+        message, until its picture comes, if one does."""
+        self._alert_over()
+        if picture is not None:
+            self._alert = (tag, picture)
         payload = {"id": tag, "title": data.get("title", ""), "message": data["message"], "icon": data.get("icon", ""),
-                   "timeout": data.get("timeout", 30), "picture": picture}
+                   "timeout": data.get("timeout", 30), "picture": picture.key if picture else None}
         if data.get("sound"):
             payload["sound"] = data["sound"]
         now = time.monotonic()
@@ -963,8 +961,20 @@ class Thermostat:
         await mqtt.async_publish(self.hass, ALERT_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial),
                                  json.dumps(payload, separators=(",", ":")))
 
+    async def async_send_alert_picture(self, key: str, png: bytes) -> None:
+        await self._tell(ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=key), png, retain=False)
+
+    @callback
+    def _alert_over(self, tag: str | None = None) -> None:
+        """The notification showing (only if it's `tag`'s, if given) no
+        longer does: no picture for it now."""
+        if self._alert is not None and tag in (None, self._alert[0]):
+            self._alert[1].async_leave(self)
+            self._alert = None
+
     async def async_dismiss(self, tag: str) -> None:
         self.notifications.pop(tag, None)
+        self._alert_over(tag)
         await mqtt.async_publish(self.hass, ALERT_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial),
                                  json.dumps({"id": tag, "dismiss": True}, separators=(",", ":")))
 
@@ -995,6 +1005,7 @@ class Thermostat:
             if self.notifications.pop(call.entity_id, 0) < time.monotonic():
                 _LOGGER.warning("Ignoring an answer to a notification not showing: %s", call.entity_id)
                 return
+            self._alert_over(call.entity_id)
             self.hass.bus.async_fire(EVENT_NOTIFICATION, {"tag": call.entity_id, "action": call.data["action"],
                                                           "serial": self.serial})
             return

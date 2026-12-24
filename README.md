@@ -199,7 +199,9 @@ then, filling the round screen. Press to answer it, hold to dismiss it; either
 fires a `fledge_notification` event with its tag, so an automation can act on
 the answer. It dismisses itself after `timeout` seconds, and `fledge.dismiss`
 takes it back. With more than one Nest, `thermostat` picks which ones show it
-(all of them when it's left out).
+(all of them when it's left out). A picture follows its notification as soon
+as the camera gives it: until then, or if it doesn't, the Nest shows the icon,
+title and message.
 
 A camera that only streams (some Google Nest cameras and doorbells, over
 WebRTC) has no picture to take: name an image entity as `image` instead (a

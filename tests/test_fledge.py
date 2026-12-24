@@ -753,9 +753,10 @@ async def test_notifications_and_their_answers(hass: HomeAssistant, mqtt_mock) -
                return_value=CameraImage("image/jpeg", picture.getvalue())):
         await hass.services.async_call(DOMAIN, "notify", {"message": "Ring", "camera": "camera.front_door",
                                                           "tag": "door"}, blocking=True)
+        await hass.async_block_till_done(wait_background_tasks=True)
     shown = json.loads(sent(alerts)[-1])
-    assert shown["id"] == "door" and shown["picture"] == "alert:door"
-    still = sent(f"nestlocal/{SERIAL}/set/art/alert:door")[-1]
+    assert shown["id"] == "door"
+    still = sent(f"nestlocal/{SERIAL}/set/art/{shown['picture']}")[-1]
     assert still == picture.getvalue(), "a small JPEG goes as the camera made it, not even decoded"
 
     events = []
