@@ -2,13 +2,13 @@
 
 Call for heat: while the thermostat's heating control is Home Assistant's,
 on asks it to fire the boiler and off asks it not to. The ask is sent again
-every minute; if Home Assistant stops, the thermostat goes back to its own
-schedule by itself.
+every few minutes; if Home Assistant stops, the thermostat goes back to its
+own schedule by itself.
 
 Call for hot water: on keeps the thermostat's hot water on, through its own
 boost, for as long as the switch is on; off turns it off. The ask is sent
-again every minute while on; if Home Assistant stops, the boost runs out
-within ASK_LEASE seconds.
+again every few minutes while on; if Home Assistant stops, the boost runs
+out within ASK_LEASE seconds.
 """
 
 from __future__ import annotations

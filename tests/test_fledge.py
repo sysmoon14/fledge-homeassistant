@@ -1580,10 +1580,14 @@ async def test_call_for_heat_asks_while_heating_control_is_home_assistant_s(hass
     assert hass.states.get(switch).attributes["rooms"] == ["Office"]
 
     n = len(asks())
-    freezer.tick(timedelta(seconds=61))
+    freezer.tick(timedelta(seconds=200))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert len(asks()) == n + 1 and asks()[-1]["heat"], "renewed every minute"
+    assert len(asks()) == n, "its lease has long to run: the Nest left asleep"
+    freezer.tick(timedelta(seconds=41))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(asks()) == n + 1 and asks()[-1]["heat"], "renewed every four minutes"
 
     await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
     assert asks()[-1] == {"heat": False, "lease": 600, "rooms": []}
@@ -1604,7 +1608,7 @@ async def test_call_for_hot_water_keeps_asking_while_on_and_says_off_once(hass: 
     asks = lambda: [json.loads(c.args[1]) for c in mqtt_mock.async_publish.call_args_list if c.args[0] == topic]
 
     async def tick():
-        freezer.tick(timedelta(seconds=61))
+        freezer.tick(timedelta(seconds=241))
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
@@ -1622,7 +1626,7 @@ async def test_call_for_hot_water_keeps_asking_while_on_and_says_off_once(hass: 
     await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
     assert asks() == [{"on": True, "lease": 600}]
     await tick()
-    assert asks()[-1] == {"on": True, "lease": 600} and len(asks()) == 2, "renewed every minute"
+    assert asks()[-1] == {"on": True, "lease": 600} and len(asks()) == 2, "renewed every four minutes"
 
     await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
     assert asks()[-1] == {"on": False, "lease": 600}

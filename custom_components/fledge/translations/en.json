@@ -322,7 +322,7 @@
     },
     "call_for_heat": {
       "name": "Call for heat",
-      "description": "While the thermostat's heating control is Home Assistant's, ask it to fire the boiler (heat on) or not (heat off), naming the rooms asking if you like. The ask is renewed every minute; if Home Assistant stops, the thermostat goes back to its own schedule.",
+      "description": "While the thermostat's heating control is Home Assistant's, ask it to fire the boiler (heat on) or not (heat off), naming the rooms asking if you like. The ask is renewed every four minutes; if Home Assistant stops, the thermostat goes back to its own schedule.",
       "fields": {
         "heat": {
           "name": "Heat",

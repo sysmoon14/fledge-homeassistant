@@ -224,10 +224,12 @@ ART_TOPIC = "{prefix}/{serial}/set/art/{entity}"
 
 # Heating control by Home Assistant (nestlocal's demand.rs): the thermostat's
 # state says whether it's on; an ask holds for ASK_LEASE seconds and is sent
-# again every ASK_EVERY while the Call for heat switch is used.
+# again every ASK_EVERY while the Call for heat switch is used: twice within
+# the lease, so one lost doesn't end it. Each wakes the Nest.
 STATE_TOPIC = "{prefix}/{serial}/state"
 CALL_FOR_HEAT_TOPIC = "{prefix}/{serial}/set/call_for_heat"
-# Call for hot water (nestlocal's hotwater.rs): the same lease, renewed as often.
+# Call for hot water (nestlocal's hotwater.rs): the same lease, renewed as often
+# (the Nest moves its boost on once less than half of it is left: every other ask).
 CALL_FOR_HOT_WATER_TOPIC = "{prefix}/{serial}/set/call_for_hot_water"
 ASK_LEASE = 600
-ASK_EVERY = 60
+ASK_EVERY = 240
