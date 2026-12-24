@@ -3,7 +3,9 @@ each since midnight, in hours. Kept as long-term statistics (total
 increasing, back to 0 at midnight), so they chart by day, week and month.
 
 They follow the Nest's own Heating and Hot water binary sensors (nestlocal,
-over MQTT), and carry on across restarts the same day.
+over MQTT), by whatever name, and carry on across restarts the same day. A
+Nest that's away for a while (its Wi-Fi, the broker) was calling all along
+if it still is once it's back.
 """
 
 from __future__ import annotations
@@ -12,8 +14,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import RestoreSensor, SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import STATE_ON, UnitOfTime
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN, UnitOfTime
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change, async_track_time_interval
@@ -121,7 +123,11 @@ class RunTime(FledgeEntity, RestoreSensor):
         # started (None while off).
         self._done = 0.0
         self._since: datetime | None = None
+        # When the sensor went away in the middle of a run: counted to there
+        # until it's back and says whether the run went on.
+        self._gone: datetime | None = None
         self._tick: Any = None
+        self._following: Any = None
 
     @property
     def icon(self) -> str:
@@ -129,7 +135,7 @@ class RunTime(FledgeEntity, RestoreSensor):
 
     @property
     def native_value(self) -> float:
-        running = (dt_util.utcnow() - self._since).total_seconds() if self._since else 0.0
+        running = ((self._gone or dt_util.utcnow()) - self._since).total_seconds() if self._since else 0.0
         return round((self._done + running) / 3600, 3)
 
     @property
@@ -146,12 +152,30 @@ class RunTime(FledgeEntity, RestoreSensor):
         state = self.hass.states.get(self.source)
         if state is not None and state.state == STATE_ON:
             self._start(dt_util.utcnow())
-        self.async_on_remove(async_track_state_change_event(self.hass, [self.source], self._changed))
+        self._follow()
+        self.async_on_remove(lambda: self._following())
+        # Which sensor it is stays the same however it's named, and if the
+        # Nest announces it afresh.
+        if (sensor := er.async_get(self.hass).async_get(self.source)) is not None:
+            @callback
+            def registered(_event: Event) -> None:
+                source = er.async_get(self.hass).async_get_entity_id(sensor.domain, sensor.platform, sensor.unique_id)
+                if source is not None and source != self.source:
+                    self.source = source
+                    self._follow()
+                    self._heard(self.hass.states.get(source))
+                    self.async_write_ha_state()
+            self.async_on_remove(self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, registered))
         self.async_on_remove(async_track_time_change(self.hass, self._midnight, hour=0, minute=0, second=0))
         self.async_on_remove(self._stop_tick)
 
+    def _follow(self) -> None:
+        if self._following is not None:
+            self._following()
+        self._following = async_track_state_change_event(self.hass, [self.source], self._changed)
+
     def _start(self, now: datetime) -> None:
-        self._since = now
+        self._since, self._gone = now, None
         if self._tick is None:
             self._tick = async_track_time_interval(self.hass, self._moved_on, TICK)
 
@@ -162,18 +186,28 @@ class RunTime(FledgeEntity, RestoreSensor):
 
     @callback
     def _changed(self, event: Event) -> None:
-        new = event.data.get("new_state")
+        if self._heard(event.data.get("new_state")):
+            self.async_write_ha_state()
+
+    def _heard(self, new: State | None) -> bool:
+        """What the sensor says now; whether that changes anything."""
         now = dt_util.utcnow()
-        on = new is not None and new.state == STATE_ON
-        if on and self._since is None:
-            self._start(now)
-        elif not on and self._since is not None:
-            self._done += (now - self._since).total_seconds()
-            self._since = None
+        if new is None or new.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            if self._since is None or self._gone is not None:
+                return False
+            self._gone = now
             self._stop_tick()
+        elif new.state == STATE_ON:
+            if self._since is not None and self._gone is None:
+                return False
+            self._start(self._since or now)
         else:
-            return
-        self.async_write_ha_state()
+            if self._since is None:
+                return False
+            self._done += ((self._gone or now) - self._since).total_seconds()
+            self._since = self._gone = None
+            self._stop_tick()
+        return True
 
     @callback
     def _moved_on(self, _now: datetime) -> None:
@@ -185,4 +219,6 @@ class RunTime(FledgeEntity, RestoreSensor):
         self._done = 0.0
         if self._since is not None:
             self._since = dt_util.utcnow()
+            if self._gone is not None:
+                self._gone = self._since
         self.async_write_ha_state()

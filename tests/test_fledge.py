@@ -1417,6 +1417,61 @@ async def test_heating_and_hot_water_hours_today(hass: HomeAssistant, mqtt_mock,
     assert float(hass.states.get(ids["hot_water_today"]).state) == 0.5, "a new day, from midnight"
 
 
+async def test_hours_today_carry_on_over_a_gap_and_a_new_name(hass: HomeAssistant, mqtt_mock, freezer) -> None:
+    freezer.move_to("2026-11-09 18:00:00+00:00")
+    thermostat = _thermostat(hass)
+    heating = _source(hass, thermostat, "binary_sensor", "heating", "nest_thermostat_heating")
+    hass.states.async_set(heating, "off")
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL},
+                            options={"entities": [], "wake": "chooser"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    today = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{SERIAL}_heating_today")
+
+    async def says(state: str | None, minutes: float = 0) -> float:
+        """The sensor says `state`, then `minutes` go by: the hours then."""
+        if state is None:
+            hass.states.async_remove(heating)
+        else:
+            hass.states.async_set(heating, state)
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(minutes=minutes))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        return float(hass.states.get(today).state)
+    assert await says("on", 30) == 0.5
+    assert await says("unavailable", 20) == 0.5, "not known: neither counted nor let go"
+    assert await says("unknown", 10) == 0.5
+    assert await says("on", 0) == 1.0, "on all along"
+    assert await says("on", 30) == 1.5
+    assert await says("unavailable", 60) == 1.5
+    assert await says("off", 60) == 1.5, "it stopped somewhere in the gap: counted to where it was last known on"
+    assert await says("unavailable", 60) == 1.5
+    assert await says("on", 30) == 2.0, "off before the gap: from when it's on"
+
+    assert await says("unavailable") == 2.0
+    er.async_get(hass).async_update_entity(heating, new_entity_id="binary_sensor.hall_heating")
+    await says(None, 6)
+    heating = "binary_sensor.hall_heating"
+    assert await says("on", 24) == 2.5, "renamed"
+    assert hass.states.get(today).attributes["source"] == heating
+    er.async_get(hass).async_remove(heating)
+    assert await says(None, 6) == 2.5
+    er.async_get(hass).deleted_entities.clear()  # its name forgotten too
+    heating = _source(hass, thermostat, "binary_sensor", "heating", "nest_09ab_heating")
+    assert heating == "binary_sensor.nest_09ab_heating"
+    assert await says("on", 24) == 3.0, "announced afresh"
+    assert await says("off", 60) == 3.0
+
+    await says("on")
+    await says("unavailable")
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(days=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert await says("unavailable", 30) == 0, "midnight in the gap"
+    assert await says("on", 30) == 1.0, "a new day's, from midnight"
+
+
 async def test_a_notification_for_one_nest(hass: HomeAssistant, mqtt_mock) -> None:
     thermostat = _thermostat(hass)
     other = "02AA01AB12340001"
