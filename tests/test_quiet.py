@@ -8,7 +8,8 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_mqtt_message, async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry, async_fire_mqtt_message, async_fire_time_changed, async_mock_service)
 
 from custom_components.fledge import cards
 from custom_components.fledge.const import DOMAIN
@@ -66,7 +67,8 @@ def nest(hass: HomeAssistant, mqtt_mock, freezer):
     return Nest()
 
 
-async def test_a_temperature_drifting_waits_until_somebody_comes(nest) -> None:
+async def test_a_temperature_drifting_waits_until_somebody_comes(hass: HomeAssistant, nest) -> None:
+    turned_on = async_mock_service(hass, "light", "turn_on")
     await nest.set_up()
     before = len(nest.sent)
     for current in (19.1, 19.2, 19.3):
@@ -93,6 +95,7 @@ async def test_a_temperature_drifting_waits_until_somebody_comes(nest) -> None:
     nest.climate(19.6)
     await nest.passes(1)
     await nest.says("ui/command", json.dumps({"id": "light.lamp", "action": "on"}))
+    assert len(turned_on) == 1
     assert nest.current() == 19.6, "a turn or a press is somebody too"
 
 
