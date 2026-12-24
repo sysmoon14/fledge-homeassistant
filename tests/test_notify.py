@@ -98,7 +98,7 @@ class _Camera:
         self.patched = patch("homeassistant.components.camera.async_get_image", side_effect=get)
 
     async def gives(self, picture: bytes, which: int = -1) -> None:
-        if not self.asked[which].cancelled():
+        if not self.asked[which].done():  # given up on, or given
             self.asked[which].set_result(picture)
         await self.settles()
 
@@ -169,3 +169,60 @@ async def test_a_picture_that_comes_too_late_isn_t_sent(hass: HomeAssistant, mqt
         assert await hass.config_entries.async_unload(entry.entry_id)
         await camera.gives(door)
         assert len(_pictures(mqtt_mock)) == 2
+
+
+async def test_a_live_picture_is_taken_again_while_the_notification_shows(hass: HomeAssistant, mqtt_mock, freezer) -> None:
+    entry = await _set_up(hass)
+    camera = _Camera(hass)
+
+    async def notify(**data) -> None:
+        await hass.services.async_call(DOMAIN, "notify", {"message": "Ring", "camera": "camera.doorbell", "tag": "doorbell",
+                                                          "timeout": 60, **data}, blocking=True)
+        await camera.settles()
+
+    async def later(seconds: float) -> int:
+        """`seconds` go by: how often the camera's been asked by then."""
+        freezer.tick(timedelta(seconds=seconds))
+        await camera.settles()
+        return len(camera.asked)
+
+    async def stopped() -> bool:
+        """Whether the camera is let be from here on."""
+        asked = len(camera.asked)
+        await camera.gives(_jpeg((9, 90, 90)))
+        return [await later(4) for _ in range(3)] == [asked] * 3
+    first, second = _jpeg((120, 90, 60)), _jpeg((60, 90, 120))
+    with camera.patched:
+        await notify()
+        await camera.gives(first)
+        assert await later(4) == 1, "not unless asked"
+
+        await notify(live=True)
+        key = json.loads(_sent(mqtt_mock, ALERTS)[-1])["picture"]
+        await camera.gives(first)
+        assert await later(2) == 2 and await later(1.5) == 3
+        assert await later(9) == 3, "a slow camera: one at a time"
+        await camera.gives(second)
+        assert [p for p in _pictures(mqtt_mock) if p[0] == key] == [(key, first), (key, second)], "in the same notification"
+        assert len(_sent(mqtt_mock, ALERTS)) == 2, "which doesn't chime again"
+        assert await later(4) == 4
+        camera.asked[-1].set_exception(HomeAssistantError("Unable to get image"))
+        await camera.settles()
+        assert await later(4) == 5, "one that failed leaves the last, and isn't the end"
+        await camera.gives(first)
+
+        async_fire_mqtt_message(hass, f"nestlocal/{SERIAL}/ui/command", json.dumps({"id": "doorbell", "action": "alert_pressed"}))
+        assert await stopped(), "answered"
+        await notify(live=True)
+        await hass.services.async_call(DOMAIN, "dismiss", {"tag": "doorbell"}, blocking=True)
+        assert await stopped(), "taken back"
+        await notify(live=True)
+        await camera.gives(first)
+        await later(61)
+        assert await stopped(), "run out"
+        await notify(live=True)
+        await notify(tag="parcel", camera="camera.garage")
+        assert await stopped(), "a newer one shows"
+        await notify(live=True)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert await stopped(), "unloaded"

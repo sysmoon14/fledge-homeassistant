@@ -65,6 +65,8 @@ NOTIFY_SCHEMA = vol.Schema({
     vol.Optional("title", default=""): cv.string,
     vol.Optional("icon"): cv.icon,
     vol.Optional("camera"): cv.entity_domain("camera"),
+    # The camera's picture taken again every few seconds while it shows.
+    vol.Optional("live", default=False): cv.boolean,
     # A picture entity instead (a doorbell's last event, say): its picture.
     vol.Optional("image"): cv.entity_domain("image"),
     # Its sound on the Nest (protocol 17); else the Nest's own choice.

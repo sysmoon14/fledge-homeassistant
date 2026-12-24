@@ -18,6 +18,10 @@ notify:
       selector:
         entity:
           domain: camera
+    live:
+      default: false
+      selector:
+        boolean:
     image:
       selector:
         entity:

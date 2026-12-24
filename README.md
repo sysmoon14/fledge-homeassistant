@@ -201,7 +201,8 @@ the answer. It dismisses itself after `timeout` seconds, and `fledge.dismiss`
 takes it back. With more than one Nest, `thermostat` picks which ones show it
 (all of them when it's left out). A picture follows its notification as soon
 as the camera gives it: until then, or if it doesn't, the Nest shows the icon,
-title and message.
+title and message. With `live: true` the camera's picture is taken again about
+every three seconds, until the notification is answered, dismissed or runs out.
 
 A camera that only streams (some Google Nest cameras and doorbells, over
 WebRTC) has no picture to take: name an image entity as `image` instead (a
@@ -224,6 +225,7 @@ automation:
           title: Someone's at the front door
           message: Front door
           camera: camera.front_door
+          live: true
           tag: doorbell
           timeout: 60
 ```
