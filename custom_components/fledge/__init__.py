@@ -152,10 +152,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     serial = entry.data[CONF_SERIAL]
     ir.async_delete_issue(hass, DOMAIN, f"outdated_{serial}")
     await mqtt.async_publish(hass, CARDS_TOPIC.format(prefix=TOPIC_PREFIX, serial=serial), "", retain=True)
-    for entity in entry.options.get(CONF_ENTITIES, []):
-        if entity.startswith(("media_player.", "camera.")):
-            await mqtt.async_publish(hass, ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=serial, entity=entity), "",
-                                     retain=True)
+    await _clear_pictures(hass, entry, entry.options.get(CONF_ENTITIES, []))
 
 
 async def _reload(hass: HomeAssistant, entry: FledgeConfigEntry) -> None:
@@ -167,6 +164,18 @@ async def _reload(hass: HomeAssistant, entry: FledgeConfigEntry) -> None:
         await thermostat.async_wake_changed()
         return
     await hass.config_entries.async_reload(entry.entry_id)
+    if thermostat is not None:
+        # The pictures of cards taken away: kept by the broker, the Nest would
+        # be sent them again each time it connects.
+        await _clear_pictures(hass, entry, [e for e in thermostat.entities if e not in entry.options.get(CONF_ENTITIES, [])])
+
+
+async def _clear_pictures(hass: HomeAssistant, entry: ConfigEntry, entities: list[str]) -> None:
+    """The media players' and cameras' pictures the broker keeps, gone."""
+    for entity in entities:
+        if entity.startswith(("media_player.", "camera.")):
+            await mqtt.async_publish(hass, ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=entry.data[CONF_SERIAL], entity=entity),
+                                     "", retain=True)
 
 
 def _area_lights(hass: HomeAssistant, area_id: str, left_out: set[str]) -> list[str]:
@@ -219,6 +228,9 @@ QUIET_EVERY = 300
 # How long after its sensors or its ring last said so somebody is still
 # taken to be at the Nest, in seconds.
 ABOUT = 120
+# How old a camera's still may be as somebody comes to the Nest before it's
+# taken again, in seconds: the cards, zoomed out, show it.
+STILL_OLD = 300
 
 # How long an alarm has to change state after a command before it's taken
 # that it didn't (Alarmo, given a wrong code, says nothing).
@@ -251,6 +263,12 @@ class Thermostat:
         self.tries: dict[str, cards.Tries] = {}
         # Each media player's picture as last sent: its entity_picture, or None.
         self.art: dict[str, str | None] = {}
+        # Each camera: whether it was there, when a still was last asked of
+        # it (monotonic seconds), and those being taken, each with whether
+        # another was asked for meanwhile.
+        self._cameras: dict[str, bool] = {}
+        self._asked: dict[str, float] = {}
+        self._taking: dict[str, bool] = {}
         # The cards as last sent, as text and as they were, and when
         # (monotonic seconds).
         self.last: str | None = None
@@ -566,6 +584,9 @@ class Thermostat:
         if self._tracking:
             self._tracking()
         self._unhold()
+        # A picture still being fetched isn't sent.
+        self.art.clear()
+        self._taking.clear()
         self._publisher.async_shutdown()
         self._lines.async_shutdown()
 
@@ -582,9 +603,13 @@ class Thermostat:
 
     @callback
     def _somebody(self) -> None:
-        """Somebody at the Nest: what waited for them goes now."""
+        """Somebody at the Nest: what waited for them goes now, and the
+        cameras' stills are taken again if they're old."""
         self._seen = time.monotonic()
         self._catch_up()
+        for camera, there in self._cameras.items():
+            if there and self._seen - self._asked.get(camera, -math.inf) > STILL_OLD:
+                self._want_still(camera)
 
     @callback
     def keep_on(self, on: bool) -> None:
@@ -681,13 +706,15 @@ class Thermostat:
                 self.hass.async_create_task(self._send_picture(key, image))
         for entity in self.entities:
             state = self.hass.states.get(entity)
-            if entity.startswith("camera.") and state is not None:
-                # A new still as the camera's picture changes (its token
-                # turns over every few minutes), and as it comes back.
-                key = None if state.state == "unavailable" else state.attributes.get("entity_picture")
-                if key and self.art.get(entity) != key:
-                    self.art[entity] = key
-                    self.hass.async_create_task(self._send_still(entity))
+            if entity.startswith("camera."):
+                # A still to begin with, and as the camera comes back. The
+                # rest are taken as somebody comes and as the Nest asks, not
+                # as its picture's token turns over (every five minutes, day
+                # and night).
+                there = state is not None and state.state != "unavailable"
+                if there and not self._cameras.get(entity):
+                    self._want_still(entity)
+                self._cameras[entity] = there
                 continue
             if not entity.startswith("media_player.") or state is None:
                 continue
@@ -827,11 +854,32 @@ class Thermostat:
             return None
         return png
 
+    @callback
+    def _want_still(self, camera: str) -> None:
+        """A camera's picture now, for its card. Asked for while one is
+        being taken, one more is taken after it, however many asked: a slow
+        camera's don't pile up, and the last is the newest."""
+        self._asked[camera] = time.monotonic()
+        if camera in self._taking:
+            self._taking[camera] = True
+            return
+        self._taking[camera] = False
+        self.hass.async_create_task(self._send_still(camera))
+
     async def _send_still(self, camera: str) -> None:
-        png = await self._still(camera)
-        if png:
-            topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=camera)
-            await mqtt.async_publish(self.hass, topic, png, retain=True)
+        topic = ART_TOPIC.format(prefix=TOPIC_PREFIX, serial=self.serial, entity=camera)
+        again = True
+        try:
+            while again:
+                self._taking[camera] = False
+                png = await self._still(camera)
+                if camera not in self._taking:
+                    return  # unloaded meanwhile
+                if png:
+                    await mqtt.async_publish(self.hass, topic, png, retain=True)
+                again = self._taking.get(camera, False)
+        finally:
+            self._taking.pop(camera, None)
 
     async def async_notify(self, tag: str, data: dict[str, Any]) -> None:
         """A notification on the thermostat's screen, with the camera's
@@ -864,7 +912,11 @@ class Thermostat:
 
     @callback
     def _command(self, message: mqtt.ReceiveMessage) -> None:
+        self._carry_out(message)
         self._somebody()
+
+    @callback
+    def _carry_out(self, message: mqtt.ReceiveMessage) -> None:
         try:
             payload = json.loads(message.payload)
         except (TypeError, ValueError):
@@ -879,7 +931,7 @@ class Thermostat:
             self.hass.async_create_task(self._alarm(call))
             return
         if call.domain == DOMAIN and call.service == "snapshot":
-            self.hass.async_create_task(self._send_still(call.entity_id))
+            self._want_still(call.entity_id)
             return
         if call.domain == DOMAIN and call.service == "notification":
             if self.notifications.pop(call.entity_id, 0) < time.monotonic():

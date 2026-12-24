@@ -9,6 +9,9 @@ from io import BytesIO
 # display; nestlocal takes up to 480).
 SIZE = 168
 SCREEN = 480
+# The most a still may weigh: the thermostat drops its connection over any
+# message past 256 KB, and a retained one would come again each time.
+HEAVY = 150 * 1000
 
 
 def thumbnail(data: bytes, size: int = SIZE) -> bytes | None:
@@ -57,23 +60,27 @@ def cutout(data: bytes, box: tuple[int, int] = PICTURE) -> bytes | None:
 def screen(data: bytes, size: int = SCREEN) -> bytes | None:
     """A camera's picture for the thermostat to fill its display with, as
     cheaply as can be: a JPEG already small enough (Home Assistant asks the
-    camera for one that size) goes as it is, not even decoded; anything
-    else is decoded at a fraction of its size (JPEG's own scaling), cropped
-    square and sent as a JPEG. None if it isn't a picture."""
+    camera for one that size) and light enough (HEAVY) goes as it is, not
+    even decoded; anything else is decoded at a fraction of its size (JPEG's
+    own scaling), cropped square and sent as a JPEG. None if it isn't a
+    picture."""
     try:
         from PIL import Image, ImageOps
     except ImportError:
         return None
     try:
         with Image.open(BytesIO(data)) as image:
-            if image.format == "JPEG" and max(image.size) <= size * 5 // 3:
+            if image.format == "JPEG" and max(image.size) <= size * 5 // 3 and len(data) <= HEAVY:
                 return data
             image.draft("RGB", (size, size))
             fitted = ImageOps.fit(image.convert("RGB"), (size, size), Image.Resampling.BILINEAR)
     except (OSError, ValueError):
         return None
-    out = BytesIO()
-    fitted.save(out, "JPEG", quality=80)
+    for quality in (80, 60, 40, 20):
+        out = BytesIO()
+        fitted.save(out, "JPEG", quality=quality)
+        if out.tell() <= HEAVY:
+            break
     return out.getvalue()
 
 
