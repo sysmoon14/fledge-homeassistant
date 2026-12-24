@@ -635,6 +635,50 @@ async def test_wake_to_and_the_screen_from_home_assistant(hass: HomeAssistant, m
     mqtt_mock.async_publish.assert_any_call(f"nestlocal/{SERIAL}/set/screen_wake", "PRESS", 0, False)
 
 
+async def test_wake_to_lists_the_cards_there_are_as_they_load_and_are_renamed(hass: HomeAssistant, mqtt_mock) -> None:
+    hass.states.async_set("light.lamp", "on", {"friendly_name": "Lamp"})
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL},
+                            options={"entities": ["light.lamp", "media_player.speaker", "alarm_control_panel.gone"],
+                                     "wake": "thermostat", "wake_device": "media_player.speaker"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    select = er.async_get(hass).async_get_entity_id("select", DOMAIN, f"{SERIAL}_wake_to")
+    state = lambda: hass.states.get(select)
+    cards_ = lambda: state().attributes["options"][3:]
+    assert cards_() == ["Lamp"] and state().state == "Thermostat", "as the Nest has them: not a card that isn't there"
+
+    hass.states.async_set("media_player.speaker", "idle", {"friendly_name": "Speaker"})
+    await hass.async_block_till_done()
+    assert cards_() == ["Lamp", "Speaker"] and state().state == "Speaker", "loaded after Fledge"
+    hass.states.async_set("media_player.speaker", "idle", {"friendly_name": "Kitchen speaker"})
+    await hass.async_block_till_done()
+    assert cards_() == ["Lamp", "Kitchen speaker"] and state().state == "Kitchen speaker"
+    hass.states.async_remove("light.lamp")
+    await hass.async_block_till_done()
+    assert cards_() == ["Kitchen speaker"]
+
+
+async def test_fledge_s_entities_say_nothing_while_nothing_changes(hass: HomeAssistant, mqtt_mock, freezer) -> None:
+    thermostat = _thermostat(hass)
+    for end in ("heating", "hot_water_active"):
+        hass.states.async_set(_source(hass, thermostat, "binary_sensor", end, f"nest_{end}"), "off")
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL},
+                            options={"entities": ["fledge_focus.focus"], "wake": "chooser"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    said = lambda: {e.entity_id: hass.states.get(e.entity_id).last_reported
+                    for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
+    before = said()
+    assert len(before) > 10
+    for _ in range(4):
+        freezer.tick(timedelta(seconds=31))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert said() == before, "not asked every 30 seconds"
+
+
 async def test_notifications_and_their_answers(hass: HomeAssistant, mqtt_mock) -> None:
     from unittest.mock import patch
     from io import BytesIO

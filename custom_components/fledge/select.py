@@ -6,8 +6,9 @@ car charges)."""
 from __future__ import annotations
 
 from homeassistant.components.select import SelectEntity
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
 
 from . import faces, glance
 from .const import (CONF_FACES, CONF_GLANCE_SETTINGS, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_WAKE, CONF_WAKE_DEVICE, FAR_DARK,
@@ -31,7 +32,9 @@ class WakeTo(FledgeEntity, SelectEntity):
         super().__init__(entry, "wake_to")
 
     def _devices(self) -> dict[str, str]:
-        """The devices by the names they show as, in the cards' order."""
+        """The devices by the names they show as, in the cards' order. One
+        Home Assistant doesn't know (gone, or not loaded yet) isn't among
+        them, as it isn't among the Nest's cards."""
         names: dict[str, str] = {}
         renamed = self.entry.options.get(CONF_NAMES, {})
         for entity_id in self.entry.options.get(CONF_ENTITIES, []):
@@ -43,8 +46,9 @@ class WakeTo(FledgeEntity, SelectEntity):
                 names.setdefault(renamed.get(entity_id) or "Focus", entity_id)
                 continue
             state = self.hass.states.get(entity_id)
-            name = renamed.get(entity_id) or (state.attributes.get("friendly_name") if state else None) or entity_id
-            names.setdefault(name, entity_id)
+            if state is None:
+                continue
+            names.setdefault(renamed.get(entity_id) or state.attributes.get("friendly_name") or entity_id, entity_id)
         return names
 
     @property
@@ -75,6 +79,15 @@ class WakeTo(FledgeEntity, SelectEntity):
     async def async_added_to_hass(self) -> None:
         self.thermostat.wake_listeners.append(self._changed)
         self.async_on_remove(lambda: self.thermostat.wake_listeners.remove(self._changed))
+        devices = [e for e in self.entry.options.get(CONF_ENTITIES, []) if not faces.is_ours(e)]
+        self.async_on_remove(async_track_state_change_event(self.hass, devices, self._named))
+
+    @callback
+    def _named(self, event: Event) -> None:
+        """A device loaded after this, gone, or renamed: the names again."""
+        was, now = event.data["old_state"], event.data["new_state"]
+        if was is None or now is None or was.name != now.name:
+            self._changed()
 
     @callback
     def _changed(self) -> None:

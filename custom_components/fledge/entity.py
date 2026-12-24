@@ -9,9 +9,11 @@ from .const import CONF_SERIAL, DOMAIN
 
 
 class FledgeEntity(Entity):
-    """An entity of a thermostat's cards, on their device."""
+    """An entity of a thermostat's cards, on their device. Each writes its
+    own state as what it shows changes: Home Assistant asks for nothing."""
 
     _attr_has_entity_name = True
+    _attr_should_poll = False
 
     def __init__(self, entry, key: str) -> None:
         self.entry = entry
