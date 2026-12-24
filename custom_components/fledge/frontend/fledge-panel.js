@@ -1159,7 +1159,7 @@ class FledgePanel extends HTMLElement {
     this._gpreview = null;
     // The face card being designed on the Glance tab (its id), else the glance.
     this._gface = null;
-    this._note = { title: "Washing's done", message: "The washing machine has finished.", camera: "", sound: "", timeout: 30 };
+    this._note = { title: "Washing's done", message: "The washing machine has finished.", camera: "", live: "", sound: "", timeout: 30 };
     this._seen = {};
     this._drag = null;
     this._pickers = !!customElements.get("ha-entity-picker");
@@ -2599,7 +2599,7 @@ class FledgePanel extends HTMLElement {
   _notifyTab() {
     const n = this._note;
     const yaml = ["action: fledge.notify", "data:", n.title ? `  title: ${n.title}` : null, `  message: ${n.message}`,
-      n.camera ? `  camera: ${n.camera}` : null, n.sound ? `  sound: ${n.sound}` : null, `  timeout: ${n.timeout}`].filter((l) => l != null).join("\n");
+      n.camera ? `  camera: ${n.camera}` : null, n.camera && n.live ? "  live: true" : null, n.sound ? `  sound: ${n.sound}` : null, `  timeout: ${n.timeout}`].filter((l) => l != null).join("\n");
     const d = this._draft;
     const old = d.alert_sound !== "chime" && this._current.protocol != null && this._current.protocol < LOCK_PROTOCOL;
     return `<div class="cols">
@@ -2612,6 +2612,9 @@ class FledgePanel extends HTMLElement {
           <div class="field">${this._entityField("camera", "camera", "Camera picture", n.camera)}</div>
           <div class="field narrowfield"><label for="nto">Shows for (s)</label><input id="nto" type="number" min="3" max="3600" value="${esc(n.timeout)}" data-input="note" data-key="timeout"></div>
         </div>
+        ${n.camera ? `<div class="field narrowfield"><label for="nlive">Picture</label>
+          <select id="nlive" class="pick" data-input="note" data-key="live"><option value="">Taken once</option>
+            <option value="true" ${n.live ? "selected" : ""}>Live, every few seconds</option></select></div>` : ""}
         <div class="field narrowfield"><label for="nsound">Sound</label>
           <select id="nsound" class="pick" data-input="note" data-key="sound"><option value="" ${n.sound ? "" : "selected"}>The Nest's own</option>${ALERT_SOUNDS.map(([v, l]) =>
             `<option value="${v}" ${v === n.sound ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>
@@ -3431,7 +3434,7 @@ class FledgePanel extends HTMLElement {
       if (key === "weather") this._glanceSoon();
     } else if (key === "camera") {
       this._note.camera = value || "";
-      this._noteChanged();
+      this._render();
     }
   }
 
@@ -3510,6 +3513,7 @@ class FledgePanel extends HTMLElement {
     const n = this._note;
     const data = { message: n.message, title: n.title, timeout: Math.max(3, Math.min(3600, n.timeout || 30)) };
     if (n.camera) data.camera = n.camera;
+    if (n.camera && n.live) data.live = true;
     if (n.sound) data.sound = n.sound;
     try {
       await this._hass.callService("fledge", "notify", data);
