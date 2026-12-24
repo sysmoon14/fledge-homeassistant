@@ -33,10 +33,13 @@ _LOGGER = logging.getLogger(__name__)
 # counts for 30 minutes on the Nest: -external-temperature-timeout).
 WEATHER_EVERY = timedelta(minutes=15)
 ROOM_EVERY = timedelta(minutes=10)
-# As many forecasts as the weather blueprint sent.
-HOURS, DAYS = 48, 14
+# As many forecasts, and of each what, as the Nest reads (weather.rs). Six
+# days as halves are 13: a night first, before the first whole day.
+HOURS, DAYS, HALVES = 48, 6, 13
+READ = ("datetime", "temperature", "templow", "humidity", "is_daytime")
 # WeatherEntityFeature: FORECAST_DAILY, FORECAST_HOURLY, FORECAST_TWICE_DAILY.
-DAILY, HOURLY = 1, 2
+DAILY, HOURLY, TWICE_DAILY = 1, 2, 4
+AWAY = ("unavailable", "unknown")
 
 
 def celsius(value: Any, unit: str | None) -> float | None:
@@ -75,11 +78,13 @@ def outdoor(weather: State | None, thermometer: State | None) -> tuple[float | N
 
 
 def forecast(weather: State, sun: State | None, hourly: list[dict], daily: list[dict]) -> dict[str, Any]:
-    """The Nest's weather: conditions now, and forecasts in °C."""
+    """The Nest's weather: conditions now, and forecasts in °C, only what of
+    them it reads."""
     unit = weather.attributes.get("temperature_unit")
+    days = HALVES if any("is_daytime" in f for f in daily) else DAYS
 
     def converted(f: dict) -> dict:
-        f = dict(f)
+        f = {k: f[k] for k in READ if k in f}
         for key in ("temperature", "templow"):
             if key in f:
                 f[key] = celsius(f[key], unit)
@@ -90,7 +95,7 @@ def forecast(weather: State, sun: State | None, hourly: list[dict], daily: list[
         "next_rising": sun.attributes.get("next_rising") if sun else None,
         "next_setting": sun.attributes.get("next_setting") if sun else None,
         "hourly": [converted(f) for f in hourly[:HOURS]],
-        "daily": [converted(f) for f in daily[:DAYS]],
+        "daily": [converted(f) for f in daily[:days]],
     }
 
 
@@ -207,7 +212,14 @@ class Feeds:
     # Outside.
 
     @callback
-    def _outside_changed(self, _event: Event) -> None:
+    def _outside_changed(self, event: Event) -> None:
+        was, now = event.data["old_state"], event.data["new_state"]
+        if (event.data["entity_id"] == self.weather and now is not None and now.state not in AWAY
+                and (was is None or was.state in AWAY)):
+            # There at last (Home Assistant starting): its forecasts too, not
+            # in a quarter of an hour.
+            self.hass.async_create_task(self.async_send_weather())
+            return
         self.hass.async_create_task(self.async_send_outside())
 
     async def _every_quarter(self, _now: Any) -> None:
@@ -224,14 +236,18 @@ class Feeds:
             await self._publish(self._topic(HUMIDITY_TOPIC), str(humidity), retain=True)
 
     async def async_send_weather(self) -> None:
-        """Now, and the forecasts, from the weather entity."""
+        """Now, and the forecasts, from the weather entity. One it couldn't
+        give this time stays as it last was, on the Nest too."""
         await self.async_send_outside()
         weather = self.hass.states.get(self.weather) if self.weather else None
-        if weather is None or weather.state in ("unavailable", "unknown"):
+        if weather is None or weather.state in AWAY:
             return
         features = int(weather.attributes.get("supported_features") or 0)
-        hourly = await self._forecasts("hourly") if features & HOURLY else []
-        daily = await self._forecasts("daily" if features & DAILY else "twice_daily")
+        days = "daily" if features & DAILY else "twice_daily" if features & TWICE_DAILY else None
+        hourly = await self._forecasts("hourly") or self.hourly if features & HOURLY else []
+        daily = await self._forecasts(days) or self.daily if days else []
+        if not hourly and not daily and features & (HOURLY | DAILY | TWICE_DAILY):
+            return
         if (hourly, daily) != (self.hourly, self.daily):
             self.hourly, self.daily = hourly, daily
             if self._forecasts_changed is not None:
@@ -241,11 +257,12 @@ class Feeds:
         await self._publish(self._topic(WEATHER_TOPIC), payload, retain=True)
 
     async def _forecasts(self, kind: str) -> list[dict]:
+        """None in it: its service couldn't be reached, say."""
         try:
             response = await self.hass.services.async_call(
                 "weather", "get_forecasts", {"entity_id": self.weather, "type": kind},
                 blocking=True, return_response=True)
-        except Exception:  # noqa: BLE001 - a weather entity without that kind: none
+        except Exception:  # noqa: BLE001 - a forecast that couldn't be had: none
             _LOGGER.debug("No %s forecast from %s", kind, self.weather, exc_info=True)
             return []
         return list(((response or {}).get(self.weather) or {}).get("forecast") or [])

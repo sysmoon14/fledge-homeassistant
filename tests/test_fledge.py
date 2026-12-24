@@ -1097,6 +1097,14 @@ def test_temperatures_reach_the_nest_in_celsius():
     assert shown["condition"] == "rainy" and (shown["next_rising"], shown["next_setting"]) == ("r", "s")
     assert len(shown["hourly"]) == 48 and shown["hourly"][0]["temperature"] == 15.0
     assert shown["daily"] == [{"datetime": "d", "temperature": 20.0, "templow": 5.0}]
+    full = {"datetime": "d", "temperature": 68, "humidity": 60, "condition": "rainy", "wind_speed": 12, "uv_index": 1}
+    shown = forecast(weather, None, [full], [full] * 14)
+    assert shown["hourly"] == [{"datetime": "d", "temperature": 20.0, "humidity": 60}], "only what the Nest reads"
+    assert len(shown["daily"]) == 6
+    halves = [{**full, "is_daytime": bool(i % 2)} for i in range(14)]
+    shown = forecast(weather, None, [], halves)["daily"]
+    assert len(shown) == 13 and sum(f["is_daytime"] for f in shown) == 6 and not shown[-1]["is_daytime"], \
+        "six days and the last one's night"
 
 
 def _source(hass: HomeAssistant, thermostat: dr.DeviceEntry, domain: str, end: str, object_id: str) -> str:
@@ -1154,6 +1162,61 @@ async def test_the_weather_reaches_the_nest_s_own_screen(hass: HomeAssistant, mq
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
     await hass.async_block_till_done()
     assert len(asked) == 4, "the forecast every quarter of an hour"
+
+
+async def test_a_forecast_that_fails_leaves_the_last_and_one_that_comes_late_is_fetched(hass: HomeAssistant,
+                                                                                         mqtt_mock) -> None:
+    from homeassistant.core import SupportsResponse
+    from homeassistant.exceptions import HomeAssistantError
+    _thermostat(hass)
+    gives = {"hourly": [], "daily": []}
+
+    async def forecasts(call):
+        given = gives[call.data["type"]]
+        if given is None:
+            raise HomeAssistantError("Too many requests")
+        return {"weather.home": {"forecast": given}}
+    hass.services.async_register("weather", "get_forecasts", forecasts, supports_response=SupportsResponse.ONLY)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=SERIAL, data={"serial": SERIAL},
+                            options={"entities": [], "wake": "chooser", "weather": "weather.home"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    sent = lambda: [json.loads(c.args[1]) for c in mqtt_mock.async_publish.call_args_list
+                    if c.args[0] == f"nestlocal/{SERIAL}/set/weather"]
+    minutes = 0
+
+    async def weather(state: str, **attributes) -> None:
+        hass.states.async_set("weather.home", state, {"supported_features": 3, "temperature_unit": "°C", **attributes})
+        await hass.async_block_till_done()
+
+    async def quarter() -> None:
+        nonlocal minutes
+        minutes += 16
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=minutes))
+        await hass.async_block_till_done()
+
+    await weather("cloudy")
+    assert sent() == [], "none to be had yet: the Nest keeps the one it has"
+    gives.update(hourly=[{"datetime": "h", "temperature": 11}], daily=[{"datetime": "d", "temperature": 14}])
+    await weather("unavailable")
+    await weather("cloudy")
+    assert len(sent()) == 1 and sent()[-1]["hourly"][0]["temperature"] == 11, "as it comes, not in a quarter of an hour"
+
+    gives.update(hourly=None, daily=[])
+    await weather("rainy")
+    await quarter()
+    assert sent()[-1]["condition"] == "rainy"
+    assert sent()[-1]["hourly"][0]["temperature"] == 11 and sent()[-1]["daily"][0]["temperature"] == 14, \
+        "refused, or nothing given: the last ones"
+    assert entry.runtime_data.feeds.hourly, "the glance's rain and high and low too"
+    gives.update(hourly=[{"datetime": "h", "temperature": 12}])
+    await quarter()
+    assert sent()[-1]["hourly"][0]["temperature"] == 12
+
+    await weather("sunny", supported_features=0)
+    await quarter()
+    assert sent()[-1]["condition"] == "sunny" and sent()[-1]["daily"] == [], "one with no forecasts: how it is now"
 
 
 async def test_a_room_thermometer_reaches_a_nest_that_can_use_it(hass: HomeAssistant, mqtt_mock) -> None:
