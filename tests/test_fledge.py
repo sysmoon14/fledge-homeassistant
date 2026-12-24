@@ -933,6 +933,27 @@ def test_the_setpoint_now_carries_on_from_days_before():
     assert current({}, 0, "09:00") is None
 
 
+async def test_a_schedule_set_in_a_fahrenheit_home_sets_its_setpoint_in_fahrenheit(hass: HomeAssistant, mqtt_mock) -> None:
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    await _with_schedules(hass)
+    set_temperature = async_mock_service(hass, "climate", "set_temperature")
+
+    async def setpoint(temp: float, target: float) -> list[float]:
+        """What's set by a schedule of `temp` °C throughout, with the Nest at `target` °F."""
+        set_temperature.clear()
+        hass.states.async_set("climate.nest_thermostat", "heat", {"temperature": target, "preset_mode": "none"})
+        week = {d: [{"time": "00:00", "temp": temp}] for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")}
+        await hass.services.async_call(DOMAIN, "set_schedule", {"entity_id": "climate.nest_thermostat", "heating": week},
+                                       blocking=True)
+        return [c.data["temperature"] for c in set_temperature]
+    assert await setpoint(20, 61) == [68.0]
+    assert _sent(mqtt_mock, f"nestlocal/{SERIAL}/set/heating_times")[-1]["mon"] == [{"time": "00:00", "temp": 20}], "the Nest's in °C"
+    assert await setpoint(20, 68) == [], "there already"
+    assert await setpoint(22.5, 73) == [], "72.5, shown as a whole degree"
+    assert await setpoint(20, 67) == [68.0]
+
+
 async def test_copying_a_day_is_one_write(hass: HomeAssistant, mqtt_mock) -> None:
     await _with_schedules(hass)
     hass.states.async_set("climate.nest_thermostat", "heat", {"temperature": 16, "preset_mode": "none"})

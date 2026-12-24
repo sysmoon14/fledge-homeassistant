@@ -17,10 +17,12 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.components import mqtt, websocket_api
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .config_flow import thermostats
 from .const import DOMAIN, TOPIC_PREFIX
@@ -162,8 +164,15 @@ async def _apply_now(hass: HomeAssistant, own: dict[str, str | None], changed: d
     week.update(changed)
     local = dt_util.now()
     temp = current(week, local.weekday(), local.strftime("%H:%M"))
+    if temp is None:
+        return
+    # The schedule is in °C; the climate entity in Home Assistant's own unit,
+    # and in °F to the whole degree.
+    unit = hass.config.units.temperature_unit
+    temp = round(TemperatureConverter.convert(temp, UnitOfTemperature.CELSIUS, unit), 1)
+    close = 0.25 if unit == UnitOfTemperature.CELSIUS else 0.55
     target = climate.attributes.get("temperature")
-    if temp is None or (isinstance(target, (int, float)) and abs(float(target) - temp) < 0.25):
+    if isinstance(target, (int, float)) and abs(float(target) - temp) < close:
         return
     await hass.services.async_call("climate", "set_temperature", {"entity_id": climate.entity_id, "temperature": temp},
                                    blocking=True)
