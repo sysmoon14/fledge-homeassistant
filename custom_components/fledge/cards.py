@@ -329,6 +329,7 @@ def media(state: State, limits: Mapping[str, Any] | None = None) -> dict[str, An
         "title": state.attributes.get("media_title") or "",
         "artist": state.attributes.get("media_artist") or "",
         "volume": round(volume * 100) if isinstance(volume, (int, float)) else None,
+        "muted": bool(state.attributes.get("is_volume_muted")),
         "position": state.attributes.get("media_position"),
         "position_at": _seconds(state.attributes.get("media_position_updated_at")),
         "duration": state.attributes.get("media_duration"),

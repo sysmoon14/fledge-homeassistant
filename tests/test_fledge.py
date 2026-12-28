@@ -177,6 +177,15 @@ def test_a_media_player_s_sources_are_listed_and_chosen_only_from_its_list():
     assert [command(p) for p in refused] == [None] * len(refused)
 
 
+def test_a_media_player_s_mute_state_is_carried():
+    muted = State("media_player.tv", "playing", volume_level=0.4, is_volume_muted=True)
+    unmuted = State("media_player.tv", "playing", volume_level=0.4, is_volume_muted=False)
+    missing = State("media_player.tv", "playing", volume_level=0.4)
+    assert cards.media(muted)["muted"] is True
+    assert cards.media(unmuted)["muted"] is False
+    assert cards.media(missing)["muted"] is False
+
+
 def test_a_camera_s_picture_is_left_alone_when_small_else_shrunk():
     from io import BytesIO
     from PIL import Image
