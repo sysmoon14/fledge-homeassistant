@@ -143,6 +143,8 @@ SCHEMA = vol.Schema({
         vol.Optional("state", default="on"): vol.In(["on", "off"]),
         vol.Optional("layout", default="analog"): vol.In(LAYOUTS),
         vol.Optional("dim", default=True): bool,
+        # The cards dimmed too, as bright as `level` (protocol 20).
+        vol.Optional("cards", default=False): bool,
         # How bright the dimmed glance stays, in percent.
         vol.Optional("level", default=60): vol.All(int, vol.Range(min=20, max=100)),
         vol.Optional("lines", default={}): LINES,
@@ -757,6 +759,12 @@ def wants_events(chosen: dict[str, Any]) -> bool:
     night = chosen["night"]
     return bool(calendars(chosen)) and (chosen["layout"] == "agenda" or (night["mode"] != "off" and night["layout"] == "agenda")
                                         or uses(chosen, "calendar"))
+
+
+def dims_cards(chosen: dict[str, Any]) -> bool:
+    """Whether the cards are dimmed at night, whenever that is: followed
+    whether or not anything shows the glance."""
+    return chosen["night"]["mode"] != "off" and chosen["night"]["cards"]
 
 
 def night_sensor(chosen: dict[str, Any]) -> str | None:

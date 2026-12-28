@@ -58,7 +58,7 @@ def cutout(data: bytes, box: tuple[int, int] = PICTURE) -> bytes | None:
 
 
 def screen(data: bytes, size: int = SCREEN) -> bytes | None:
-    """A camera's picture for the thermostat to fill its display with, as
+    """A camera's picture (or album art) for the thermostat to fill its display with, as
     cheaply as can be: a JPEG already small enough (Home Assistant asks the
     camera for one that size) and light enough (HEAVY) goes as it is, not
     even decoded; anything else is decoded at a fraction of its size (JPEG's
@@ -70,7 +70,9 @@ def screen(data: bytes, size: int = SCREEN) -> bytes | None:
         return None
     try:
         with Image.open(BytesIO(data)) as image:
-            if image.format == "JPEG" and max(image.size) <= size * 5 // 3 and len(data) <= HEAVY:
+            # (Not one made for print, in four colours, as some album art is.)
+            if (image.format == "JPEG" and image.mode in ("RGB", "L") and max(image.size) <= size * 5 // 3
+                    and len(data) <= HEAVY):
                 return data
             image.draft("RGB", (size, size))
             fitted = ImageOps.fit(image.convert("RGB"), (size, size), Image.Resampling.BILINEAR)

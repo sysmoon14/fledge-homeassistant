@@ -527,9 +527,9 @@ MAX_OPTIONS = 12
 
 def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | None = None,
          limits: Mapping[str, Any] | None = None, cameras: Mapping[str, Any] | None = None,
-         fans: bool = True) -> dict[str, Any]:
-    """One device's card: a thermostat's, a media player's, a scene's, a
-    camera's (with its settings from `cameras`), a select's, a cover's, a
+         fans: bool = True, speakers: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """One device's card: a thermostat's, a media player's (with its
+    settings from `speakers`), a scene's, a camera's (from `cameras`), a select's, a cover's, a
     fan's, an alarm's (with its settings from `alarms`), or one light's (or
     switch's), which the thermostat dims or switches straight away; a light
     group's with its own lights, from `get`, to switch each. `limits`, by
@@ -554,7 +554,9 @@ def card(state: State, get: Any = lambda _: None, alarms: Mapping[str, Any] | No
     if domain == "climate":
         return climate(state, own)
     if domain == "media_player":
-        return media(state, own)
+        out = media(state, own)
+        # Its album art over the whole display, if it's to be (protocol 20).
+        return {**out, "full_art": True} if full_art(speakers, state.entity_id) else out
     if domain in RUN or domain == "camera":
         out = {"kind": "action" if domain in RUN else "camera", "id": state.entity_id, "name": _name(state),
                "icon": state.attributes.get("icon") or ""}
@@ -600,7 +602,7 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
           alarms: Mapping[str, Any] | None = None, faces: Mapping[str, dict[str, Any]] | None = None,
           limits: Mapping[str, Any] | None = None, unit: str | None = None,
           cameras: Mapping[str, Any] | None = None, rooms_of: Mapping[str, Any] | None = None,
-          fans: bool = True) -> dict[str, Any]:
+          fans: bool = True, speakers: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The cards, a device each in the order chosen, each entity's state
     from `get` (None: unknown to Home Assistant, left out), and what the
     thermostat wakes to: `device`'s place among the cards, else "chooser"
@@ -625,7 +627,7 @@ def cards(entities: Sequence[str], get: Any, wake: str = "chooser", device: str 
     names = names or {}
     rooms_of = rooms_of or {}
     out: dict[str, Any] = {"cards": [faces[e] if e in faces else
-                                     with_rooms(named(card(shown[e], get, alarms, limits, cameras, fans), names.get(e)), rooms_of.get(e), get, unit)
+                                     with_rooms(named(card(shown[e], get, alarms, limits, cameras, fans, speakers), names.get(e)), rooms_of.get(e), get, unit)
                                      for e in ids],
                            "wake": woken}
     # Among the cards shown: those Home Assistant doesn't know are left out.
@@ -978,6 +980,19 @@ def camera_settings(cameras: Mapping[str, Any] | None, entities: Sequence[str] |
     return {e: {"show_name": False} for e, v in (cameras or {}).items()
             if str(e).startswith("camera.") and isinstance(v, Mapping) and v.get("show_name") is False
             and (entities is None or e in entities)}
+
+
+def full_art(speakers: Mapping[str, Any] | None, entity: str) -> bool:
+    """Whether a media player's album art fills the display."""
+    chosen = (speakers or {}).get(entity)
+    return isinstance(chosen, Mapping) and chosen.get("full_art") is True
+
+
+def speaker_settings(speakers: Mapping[str, Any] | None, entities: Sequence[str] | None = None) -> dict[str, dict[str, bool]]:
+    """Media players' settings as kept: only album art filling the display,
+    for those among `entities` (all, if None)."""
+    return {e: {"full_art": True} for e in speakers or {}
+            if str(e).startswith("media_player.") and full_art(speakers, e) and (entities is None or e in entities)}
 
 
 # A Settings PIN's digits, at least and at most.

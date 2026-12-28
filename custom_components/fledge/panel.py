@@ -22,7 +22,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from . import cards, faces, focus, glance, scenes
 from .config_flow import options_from, thermostats
 from .feeds import acts_as_thermostat, option_switch, regulates_from_a_sensor, role_switch, wwn_switch
-from .const import (CONF_ROOMS, wants_rooms, OWN_LIMITS, CONF_FACES, CONF_SCENES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, needs, wants_lock, CONF_ENTITIES, CONF_GLANCE, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_NAMES, CONF_SERIAL, CONF_THERMOSTAT, CONF_WAKE, CONF_WAKE_DEVICE, CONF_WEATHER, DOMAIN,
+from .const import (CONF_ROOMS, wants_rooms, wants_night, OWN_LIMITS, CONF_FACES, CONF_SCENES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CAMERAS, CONF_SPEAKERS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, needs, wants_lock, CONF_ENTITIES, CONF_GLANCE, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_NAMES, CONF_SERIAL, CONF_THERMOSTAT, CONF_WAKE, CONF_WAKE_DEVICE, CONF_WEATHER, DOMAIN,
                     DOMAINS, WAKE_AUTO, WAKE_CHOOSER, WAKE_THERMOSTAT, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_FAR, CONF_NEAR,
                     FAR_DARK, FAR_GLANCE, FAR_WAKE, NEAR_GLANCE, NEAR_NONE, NEAR_WAKE, presence)
 
@@ -137,7 +137,7 @@ def _thermostat(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
         "needs": needs(entry.options.get(CONF_ENTITIES), entry.options.get(CONF_SHOW_THERMOSTAT, True),
                        FAR_GLANCE in presence(entry.options)[:2] and glance.customised(entry.options.get(CONF_GLANCE_SETTINGS)),
                        cards.limits_level(entry.options.get(CONF_LIMITS)), wants_lock(entry.options),
-                       wants_rooms(entry.options)),
+                       wants_rooms(entry.options), wants_night(entry.options)),
         # The glance's settings, defaults filled in, and whether it's night now.
         "glance": glance.settings(entry.options.get(CONF_GLANCE_SETTINGS)),
         # The glance faces among the cards, by id, defaults filled in.
@@ -181,6 +181,7 @@ def ws_thermostats(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     vol.Optional("climate"): vol.Any(None, cv.entity_id),
     vol.Optional(CONF_ALARMS, default={}): {cv.entity_id: dict},
     vol.Optional(CONF_CAMERAS, default={}): {cv.entity_id: dict},
+    vol.Optional(CONF_SPEAKERS, default={}): {cv.entity_id: dict},
     # Rooms on the dials (#26), unsaved, by climate.
     vol.Optional(CONF_ROOMS, default={}): {cv.entity_id: [dict]},
     # The glance faces among them (unsaved), drawn by this thermostat with
@@ -220,7 +221,8 @@ def ws_preview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
         state = get(entity_id)
         if state is not None:
             shown[entity_id] = cards.with_rooms(
-                cards.named(cards.card(state, get, msg[CONF_ALARMS], cards.limit_settings(msg[CONF_LIMITS]), msg[CONF_CAMERAS]),
+                cards.named(cards.card(state, get, msg[CONF_ALARMS], cards.limit_settings(msg[CONF_LIMITS]), msg[CONF_CAMERAS],
+                                       speakers=msg[CONF_SPEAKERS]),
                             names.get(entity_id)),
                 cards.room_settings(msg[CONF_ROOMS]).get(entity_id), get, hass.config.units.temperature_unit)
     climate = get(msg["climate"]) if msg.get("climate") else None
@@ -285,6 +287,8 @@ def _face_preview(hass: HomeAssistant, running: Any, face_id: str, msg: dict[str
     # left off; the notifications' sound; a new Settings PIN (None removes
     # it; never kept as it is) and whether Settings shows.
     vol.Optional(CONF_CAMERAS): {cv.entity_id: {vol.Optional("show_name"): bool}},
+    # Speakers' album art filling the display; an older panel doesn't send it: kept.
+    vol.Optional(CONF_SPEAKERS): {cv.entity_id: {vol.Optional("full_art"): bool}},
     vol.Optional(CONF_ALERT_SOUND): vol.In(SOUNDS),
     vol.Optional(CONF_SETTINGS_PIN): vol.Any(None, str),
     vol.Optional(CONF_SHOW_SETTINGS): bool,
@@ -382,6 +386,7 @@ def ws_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
         CONF_SCENES: scenes_settings,
         CONF_FOCUS: focus_settings,
         CONF_CAMERAS: msg[CONF_CAMERAS] if CONF_CAMERAS in msg else entry.options.get(CONF_CAMERAS),
+        CONF_SPEAKERS: msg[CONF_SPEAKERS] if CONF_SPEAKERS in msg else entry.options.get(CONF_SPEAKERS),
         CONF_ALERT_SOUND: msg[CONF_ALERT_SOUND] if CONF_ALERT_SOUND in msg else entry.options.get(CONF_ALERT_SOUND),
         CONF_SETTINGS_PIN: pin,
         CONF_SHOW_SETTINGS: (msg[CONF_SHOW_SETTINGS] if CONF_SHOW_SETTINGS in msg

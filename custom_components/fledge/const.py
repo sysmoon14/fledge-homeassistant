@@ -59,6 +59,9 @@ CONF_FACES = "faces"
 # A camera card's settings, by entity: "show_name" False leaves its name off
 # the picture once it's opened (protocol 17).
 CONF_CAMERAS = "cameras"
+# A media player's card's settings, by entity: "full_art" True has its album
+# art fill the display (protocol 20).
+CONF_SPEAKERS = "speakers"
 # The sound a notification makes on the Nest (protocol 17): SOUNDS, chime
 # unless set; fledge.notify's `sound` picks one for a single notification.
 CONF_ALERT_SOUND = "alert_sound"
@@ -141,6 +144,8 @@ PROTOCOL_LOCK = 17
 PROTOCOL_ROOMS = 18
 # A fan's own card: on/off, or its speed along the ring (cards.fan).
 PROTOCOL_FAN = 19
+# Album art filling a media card, and the cards dimmed at night.
+PROTOCOL_NIGHT = 20
 
 
 def wants_lock(options: Any) -> bool:
@@ -159,13 +164,25 @@ def wants_rooms(options: Any) -> bool:
     return any(isinstance(rows, list) and rows for rows in ((options or {}).get(CONF_ROOMS) or {}).values())
 
 
+def wants_night(options: Any) -> bool:
+    """Whether these options ask for any of protocol 20's: album art filling
+    a card, or the cards dimmed at night."""
+    options = options or {}
+    night = (options.get(CONF_GLANCE_SETTINGS) or {}).get("night") or {}
+    return (any(isinstance(v, dict) and v.get("full_art") is True for v in (options.get(CONF_SPEAKERS) or {}).values())
+            or (night.get("mode", "off") != "off" and night.get("cards") is True))
+
+
 def needs(entities, show_thermostat: bool = True, glance: bool = False, limits: int = 0, lock: bool = False,
-          rooms: bool = False) -> int:
+          rooms: bool = False, night: bool = False) -> int:
     """The protocol a thermostat's build needs for these cards, for its
     own card hidden, for a glance of its own (`glance`), for rings with
     limits (`limits`: cards.limits_level), for protocol 17's settings
-    (`lock`: wants_lock), and for rooms on a dial (`rooms`: wants_rooms).
+    (`lock`: wants_lock), for rooms on a dial (`rooms`: wants_rooms), and
+    for protocol 20's (`night`: wants_night).
     A fan needs none: an older build gets it as a switch (PROTOCOL_FAN)."""
+    if night:
+        return PROTOCOL_NIGHT
     if rooms:
         return PROTOCOL_ROOMS
     if lock:

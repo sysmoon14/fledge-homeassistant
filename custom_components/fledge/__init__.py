@@ -40,10 +40,12 @@ from homeassistant.util import dt as dt_util
 from . import alerts, art, cards, faces, focus, glance, panel, scenes, schedule
 from .feeds import Feeds
 from .config_flow import thermostats
-from .const import (PROTOCOL_FAN, CONF_ROOMS, wants_rooms, DOCS, CONF_FACES, CONF_SCENES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, SENSED_TOPICS, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
+from .const import (PROTOCOL_FAN, PROTOCOL_NIGHT, CONF_ROOMS, wants_rooms, wants_night, CONF_SPEAKERS, DOCS, CONF_FACES, CONF_SCENES, CONF_FOCUS, CONF_LIMITS, CONF_GLANCE_SETTINGS, GLANCE_TRY_TOPIC, SENSED_TOPICS, ALARM_RESULT_TOPIC, CONF_ALARMS, CONF_SHOW_THERMOSTAT, needs, wants_lock, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, FAR_GLANCE, presence, CONF_DIM_OFF, CONF_GLANCE, CONF_NAMES, CONF_THERMOSTAT, CONF_WEATHER, ALERT_TOPIC, EVENT_NOTIFICATION, PLATFORMS, ART_TOPIC, CARDS_TOPIC, CHECK_TOPIC, COMMAND_TOPIC, DOMAIN, PROTOCOL_TOPIC, CONF_AREAS, CONF_CLIMATES, CONF_ENTITIES, CONF_EXCLUDE, CONF_MEDIA,
                     CONF_SERIAL, CONF_WAKE, CONF_WAKE_DEVICE, TOPIC_PREFIX, WAKE_CHOOSER)
 
 _LOGGER = logging.getLogger(__name__)
+# Before a media player's picture in what art was sent: at the display's size.
+FULL = "full:"
 # The largest picture read for a battery face.
 PICTURE_BYTES = 8 * 1024 * 1024
 
@@ -446,8 +448,9 @@ class Thermostat:
             self.protocol = int(message.payload)
         except (TypeError, ValueError):
             return
-        # Its fans are cards of their own or switches, by its build.
-        if self.protocol != had and any(e.startswith("fan.") for e in self.entities):
+        # Its fans are cards of their own or switches, and its album art is
+        # the display's size or a card's, by its build.
+        if self.protocol != had and (any(e.startswith("fan.") for e in self.entities) or self.entry.options.get(CONF_SPEAKERS)):
             self.hass.async_create_task(self._publisher.async_call())
         self._link()
         self._check_protocol()
@@ -459,7 +462,8 @@ class Thermostat:
         issue = f"outdated_{self.serial}"
         if self.protocol is not None and self.protocol >= needs(self.entities, self.entry.options.get(CONF_SHOW_THERMOSTAT, True),
                                                                 self.own_glance(), cards.limits_level(self.entry.options.get(CONF_LIMITS)),
-                                                                wants_lock(self.entry.options), wants_rooms(self.entry.options)):
+                                                                wants_lock(self.entry.options), wants_rooms(self.entry.options),
+                                                                wants_night(self.entry.options)):
             ir.async_delete_issue(self.hass, DOMAIN, issue)
         else:
             ir.async_create_issue(self.hass, DOMAIN, issue, is_fixable=False, severity=ir.IssueSeverity.WARNING,
@@ -525,12 +529,14 @@ class Thermostat:
             unsubscribe()
         self._glance_tracking = []
         shown = self._glances()
-        if not shown:
+        shared = glance.settings(self.entry.options.get(CONF_GLANCE_SETTINGS))
+        dims = glance.dims_cards(shared)
+        if not shown and not dims:
             return
         # The night's sensor (a bedtime switch) and who's home reach the Nest
         # at once; a line's sensor, which may change every second, at most
         # every LINES_EVERY, so a chatty one doesn't keep the Nest awake.
-        prompt = [glance.night_sensor(chosen) for chosen in shown if glance.night_sensor(chosen)]
+        prompt = [glance.night_sensor(chosen) for chosen in (*shown, *([shared] if dims else [])) if glance.night_sensor(chosen)]
         if any(glance.uses(chosen, "people") for chosen in shown):
             prompt += self.hass.states.async_entity_ids("person")
         if prompt:
@@ -801,7 +807,8 @@ class Thermostat:
                              options.get(CONF_LIMITS), self.hass.config.units.temperature_unit,
                             options.get(CONF_CAMERAS), options.get(CONF_ROOMS),
                             # Until it says which build it runs, a current one.
-                            self.protocol is None or self.protocol >= PROTOCOL_FAN)
+                            self.protocol is None or self.protocol >= PROTOCOL_FAN,
+                            options.get(CONF_SPEAKERS))
         far, near, idle = presence(options)
         shown["presence"] = {"far": far, "near": near}
         shown["card_idle"] = idle
@@ -822,6 +829,11 @@ class Thermostat:
         if FAR_GLANCE in (far, near):
             shown["glance"], night = self.glance_for(options.get(CONF_GLANCE_SETTINGS))
             _pictured(shown["glance"], "battery:glance")
+        # Everything else it draws, dimmed while it's night by the glance's
+        # settings, whether or not anything shows the glance.
+        shared = glance.settings(options.get(CONF_GLANCE_SETTINGS))
+        if glance.dims_cards(shared) and glance.is_night(self.hass, shared["night"]):
+            shown["night_dim"] = shared["night"]["level"] / 100
         if night != self.night:
             self.night = night
             for listener in list(self.night_listeners):
@@ -858,6 +870,11 @@ class Thermostat:
             if not entity.startswith("media_player.") or state is None:
                 continue
             picture = None if state.state in ("off", "unavailable") else state.attributes.get("entity_picture")
+            # Filling the display or on its card, sent again as that changes.
+            # A build that can't fill it would take one that size for a card's.
+            full = cards.full_art(options.get(CONF_SPEAKERS), entity) and (self.protocol is None or self.protocol >= PROTOCOL_NIGHT)
+            if picture and full:
+                picture = f"{FULL}{picture}"
             if entity not in self.art or self.art[entity] != picture:
                 self.art[entity] = picture
                 self.hass.async_create_task(self._send_art(entity, picture))
@@ -882,7 +899,8 @@ class Thermostat:
             self.last = self.shown = None
 
     async def _send_art(self, entity: str, picture: str | None) -> None:
-        """A media player's album art, shrunk for the thermostat, or none."""
+        """A media player's album art, shrunk for its card or (FULL) as
+        large as the display, or none."""
         png: bytes | None = None
         player = self.hass.data[MEDIA_PLAYERS].get_entity(entity) if picture and MEDIA_PLAYERS in self.hass.data else None
         if picture and player is None:
@@ -895,7 +913,8 @@ class Thermostat:
                 _LOGGER.debug("No album art from %s", entity, exc_info=True)
                 data = None
             if data:
-                png = await self.hass.async_add_executor_job(art.thumbnail, data)
+                shrink = art.screen if (picture or "").startswith(FULL) else art.thumbnail
+                png = await self.hass.async_add_executor_job(shrink, data)
                 if png is None:
                     _LOGGER.debug("No album art from %s: %d bytes of %s that aren't a picture Pillow reads",
                                   entity, len(data), content_type)

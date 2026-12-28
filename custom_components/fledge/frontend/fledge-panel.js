@@ -138,6 +138,8 @@ const LOCK_PROTOCOL = 17;
 // Other rooms on a climate dial (#26, cards.py ROOM_COLOURS): at most three,
 // each in one of these colours, its tick cased in black to show on any face.
 const ROOMS_PROTOCOL = 18;
+// Album art filling a speaker's card, and the cards dimmed at night.
+const NIGHT_PROTOCOL = 20;
 const ROOMS_MAX = 3;
 const ROOM_COLOURS = [["#F0E442", "Yellow"], ["#F49AC8", "Pink"], ["#4C9AFF", "Blue"]];
 // A notification's sound on the Nest.
@@ -463,6 +465,17 @@ class Face {
       `<image href="${esc(url)}" x="${x}" y="${y}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${id})"/>`);
   }
 
+  // A picture over the whole display, darkened under a media card's words
+  // and its ring (nestlocal's paint::cover, COVER_CARD).
+  cover(url) {
+    this.picture(url, 240, 240, 480, 0);
+    const [words, ring] = [this.id(), this.id()];
+    this.defs.push(`<linearGradient id="${words}" x1="0" y1="170" x2="0" y2="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#000" stop-opacity=".05"/><stop offset=".5" stop-color="#000" stop-opacity=".4"/><stop offset="1" stop-color="#000" stop-opacity=".74"/></linearGradient>`,
+      `<radialGradient id="${ring}" cx="240" cy="240" r="200" gradientUnits="userSpaceOnUse"><stop offset=".8" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".64"/></radialGradient>`,
+      `<linearGradient id="${ring}f" x1="0" y1="170" x2="0" y2="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient><mask id="${ring}m"><rect width="480" height="480" fill="url(#${ring}f)"/></mask>`);
+    this.svg.push(`<rect width="480" height="480" fill="url(#${words})"/><rect width="480" height="480" fill="url(#${ring})" mask="url(#${ring}m)"/>`);
+  }
+
   html() {
     const icons = this.icons.map((i) => `<ha-icon class="nicon" icon="${esc(i.name)}" style="left:${r1(i.cx / 4.8)}%;top:${r1(i.cy / 4.8)}%;--s:${r1(i.size / 4.8)};color:${css(i.c)}"></ha-icon>`).join("");
     return `<svg class="nface" viewBox="0 0 480 480" aria-hidden="true"><defs>${this.defs.join("")}</defs>${this.svg.join("")}</svg>${icons}`;
@@ -714,13 +727,17 @@ const FACES = {
     if (target != null && card.mode !== "off") roomLegend(f, card.rooms, 336, active ? N.SOFT : N.GREY);
   },
   media(f, card, ctx) {
+    const full = card.full_art && ctx.art;
     f.face(N.BLACK);
+    if (full) f.cover(ctx.art);
     const playing = card.state === "playing";
     const lit = card.volume != null ? tickAt(alongRing(card.volume, card.volume_limits)) : -1;
     f.ring((i) => (i <= lit ? { c: N.MEDIA, a: playing ? 1 : 0.45, shape: "short" } : { c: N.DIM, shape: "short" }));
     const accent = playing ? N.MEDIA : N.GREY;
     let top;
-    if (ctx.art) {
+    if (full) {
+      top = 274;
+    } else if (ctx.art) {
       const [y, radius] = f.fledge ? [186, 24] : [194, 14];
       f.picture(ctx.art, 240, y, 168, radius);
       top = y + 84;
@@ -737,11 +754,11 @@ const FACES = {
       done = Math.max(0, Math.min(1, at / card.duration));
     }
     if (done != null) {
-      f.pill(150, top + 58, 180, 5, N.DIM);
+      f.pill(150, top + 58, 180, 5, full ? [128, 128, 128] : N.DIM);
       f.pill(150, top + 58, Math.max(180 * done, 5), 5, playing ? N.MEDIA : N.GREY);
       below += 14;
     }
-    f.line(below, card.artist, N.GREY);
+    f.line(below, card.artist, full ? [214, 218, 224] : N.GREY);
   },
   action(f, card) {
     f.face(N.BLACK);
@@ -1278,6 +1295,7 @@ class FledgePanel extends HTMLElement {
       alarms: JSON.parse(JSON.stringify(options.alarms || {})),
       limits: JSON.parse(JSON.stringify(options.limits || {})),
       cameras: JSON.parse(JSON.stringify(options.cameras || {})),
+      speakers: JSON.parse(JSON.stringify(options.speakers || {})),
       rooms: JSON.parse(JSON.stringify(options.rooms || {})),
       alert_sound: options.alert_sound || "chime",
       show_settings: options.show_settings !== false,
@@ -1428,7 +1446,7 @@ class FledgePanel extends HTMLElement {
     try {
       this._preview = await this._hass.callWS({ type: "fledge/preview", entities: this._entities(), climate: climate || null,
         entry_id: this._current.entry_id, faces: this._facesOf(), scenes: this._scenesOf(), glance: d.glance, weather: d.weather || null,
-        limits: this._limitsFor(this._entities()), focus: d.focus, cameras: d.cameras, rooms: this._roomsFor(this._entities()),
+        limits: this._limitsFor(this._entities()), focus: d.focus, cameras: d.cameras, speakers: d.speakers, rooms: this._roomsFor(this._entities()),
         names: Object.fromEntries(Object.entries(d.names).filter(([k, v]) => isOurs(k) && v.trim())) });
     } catch (err) {
       this._error = err?.message || String(err);
@@ -1469,6 +1487,7 @@ class FledgePanel extends HTMLElement {
         scenes: this._scenesOf(),
         focus: d.focus,
         cameras: Object.fromEntries(Object.entries(d.cameras).filter(([k, v]) => entities.includes(k) && v.show_name === false)),
+        speakers: Object.fromEntries(Object.entries(d.speakers).filter(([k, v]) => entities.includes(k) && v.full_art)),
         alert_sound: d.alert_sound, show_settings: d.show_settings, rooms: this._roomsFor(entities),
         ...(d.pin_remove ? { settings_pin: null } : d.pin_new ? { settings_pin: d.pin_new } : {}),
       });
@@ -1877,6 +1896,7 @@ class FledgePanel extends HTMLElement {
         ${(RING[domain] || []).map(([k, v]) => `<div class="kv"><span class="muted">${esc(k)}</span><span>${esc(v)}</span></div>`).join("")}</div>
       ${domain === "alarm_control_panel" ? this._alarmSettings(id) : ""}
       ${domain === "camera" ? this._cameraSettings(id) : ""}
+      ${domain === "media_player" ? this._speakerSettings(id) : ""}
       ${this._limitSettings(id, domain)}
       ${domain === "climate" ? this._roomSettings(id) : ""}
       <div class="kv"><span>Wake straight to this card</span>${this._switch("wakehere", wakes, "Wake straight to this card")}</div>
@@ -2112,6 +2132,14 @@ class FledgePanel extends HTMLElement {
     const old = !shown && this._current.protocol != null && this._current.protocol < LOCK_PROTOCOL;
     return `<div class="kv"><span>Show its name when opened<span class="sub">${shown ? "Over the bottom of the picture" : "The picture alone, edge to edge"}</span></span>${this._switch("camname", shown, "Show its name when opened")}</div>
       ${old ? `<div class="banner warn inline">The Nest needs Fledge v0.14.0 for this (Thermostat tab).</div>` : ""}`;
+  }
+
+  // A speaker's: whether its album art fills the display.
+  _speakerSettings(id) {
+    const full = this._draft.speakers[id]?.full_art === true;
+    const old = full && this._current.protocol != null && this._current.protocol < NIGHT_PROTOCOL;
+    return `<div class="kv"><span>Full-screen album art<span class="sub">${full ? "Edge to edge, behind the title and the volume" : "In the middle of its card"}</span></span>${this._switch("fullart", full, "Full-screen album art")}</div>
+      ${old ? `<div class="banner warn inline">The Nest needs Fledge v0.15.0 for this (Thermostat tab).</div>` : ""}`;
   }
 
   // Why the PIN being typed can't be saved, or "".
@@ -2527,8 +2555,10 @@ class FledgePanel extends HTMLElement {
         ${n.mode === "sensor" ? `${this._entityField("gnight", "binary_sensor,input_boolean,switch,schedule", "Sensor (a bedtime switch, say)", n.entity)}
           <div class="field"><label for="gstate">Night while it's</label><select id="gstate" class="pick wide" data-input="gstate"><option value="on" ${n.state === "on" ? "selected" : ""}>On</option><option value="off" ${n.state === "off" ? "selected" : ""}>Off</option></select></div>
           ${n.entity ? "" : `<p class="now muted">Choose the sensor: until then it's always day.</p>`}` : ""}
-        ${n.mode !== "off" ? `<div class="kv flat"><span>Dim and warm<span class="sub">Drawn darker and warmer, on top of the Nest's own brightness</span></span>${sw("gdim", n.dim, "Dim and warm")}</div>
-          ${n.dim ? `<div class="field"><label for="glevel">How bright it stays: <span id="glevelsaid">${esc(n.level)}</span>%</label><input id="glevel" type="range" min="20" max="100" step="5" value="${esc(n.level)}" data-input="glevel"></div>` : ""}
+        ${n.mode !== "off" ? `<div class="kv flat"><span>Dim and warm<span class="sub">The night glance darker and warmer, on top of the Nest's own brightness</span></span>${sw("gdim", n.dim, "Dim and warm")}</div>
+          <div class="kv flat"><span>Dim the cards too<span class="sub">The cards, their dials and notifications, while it's night. Not the Nest's own screens</span></span>${sw("gcards", !!n.cards, "Dim the cards too")}</div>
+          ${n.cards && t.protocol != null && t.protocol < NIGHT_PROTOCOL ? `<div class="banner warn inline">The Nest needs Fledge v0.15.0 to dim the cards (Thermostat tab).</div>` : ""}
+          ${n.dim || n.cards ? `<div class="field"><label for="glevel">How bright it stays: <span id="glevelsaid">${esc(n.level)}</span>%</label><input id="glevel" type="range" min="20" max="100" step="5" value="${esc(n.level)}" data-input="glevel"></div>` : ""}
           <p class="now muted">${nightNow ? "By these settings it's night now." : "By these settings it's day now."}${n.mode === "sensor" ? " If the sensor is unavailable, it's day." : ""}</p>` : ""}`
       : `<p class="muted small nightline">${n.mode === "off" ? "At night: the same glance." : `At night: ${esc(layoutName(n.layout))}, ${esc(this._glanceNightWhen())}.`}
           <button class="btn text" data-act="gnight">${n.mode === "off" ? "Set up a night glance" : "Edit"}</button></p>`;
@@ -2539,7 +2569,7 @@ class FledgePanel extends HTMLElement {
           <button class="chipbtn plus" data-act="addface" data-stay="1">+ New face card</button>
         </div></div>` : `<p class="muted small nightline">Want this as a card you can turn to?
           <button class="btn text" data-act="addface" data-stay="1">New face card</button></p>`;
-    const cardNote = face ? `<div class="banner note inline"><span>A card's face is the same day and night, and never dimmed: someone is standing at it.</span>
+    const cardNote = face ? `<div class="banner note inline"><span>A card's face is the same day and night${g.night.mode !== "off" && g.night.cards ? ", dimmed at night with the other cards" : ", and not dimmed: someone is standing at it"}.</span>
         <button class="btn text" data-act="facecard">Its card</button></div>` : "";
     return `<div class="cols glance">
       <section class="stage" aria-label="${face ? "The face as the Nest shows it" : "The glance as the Nest shows it"}">
@@ -2992,6 +3022,7 @@ class FledgePanel extends HTMLElement {
         this._glanceSoon();
         break;
       }
+      case "gcards": d.glance.night.cards = !d.glance.night.cards; this._glanceSoon(); break;
       case "gdim": d.glance.night.dim = !d.glance.night.dim; this._glanceSoon(); break;
       case "gbatinvert": {
         const b = (this._glanceEditing().own.battery ||= {});
@@ -3096,6 +3127,14 @@ class FledgePanel extends HTMLElement {
         const shown = this._draft.cameras[id]?.show_name !== false;
         if (shown) this._draft.cameras[id] = { show_name: false };
         else delete this._draft.cameras[id];
+        this._render();
+        this._refreshSoon();
+        return;
+      }
+      case "fullart": {
+        const id = this._draft.order[this._sel];
+        if (this._draft.speakers[id]?.full_art) delete this._draft.speakers[id];
+        else this._draft.speakers[id] = { full_art: true };
         this._render();
         this._refreshSoon();
         return;

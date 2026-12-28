@@ -12,22 +12,27 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er, 
 from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
 
 from . import cards, faces
-from .const import (CONF_ROOMS, wants_rooms, DOCS, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, CONF_FACES, CONF_SCENES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
+from .const import (CONF_ROOMS, wants_rooms, DOCS, CONF_CAMERAS, CONF_SPEAKERS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, SOUNDS, CONF_FACES, CONF_SCENES, CONF_FOCUS, FOCUS_DOMAIN, CONF_LIMITS, CONF_GLANCE_SETTINGS, CONF_ALARMS, CONF_CARD_IDLE, CONF_DIM_OFF, CONF_SHOW_THERMOSTAT, CONF_OUTDOOR, CONF_ROOM_SENSOR, CONF_ENTITIES, CONF_FAR, CONF_GLANCE, CONF_NAMES, CONF_NEAR, CONF_SERIAL, CONF_THERMOSTAT,
                     CONF_WEATHER, CONF_WAKE, CONF_WAKE_DEVICE, DOMAIN, DOMAINS, FAR_DARK, FAR_GLANCE, FAR_WAKE, NEAR_GLANCE,
                     NEAR_NONE, NEAR_WAKE, TOPIC_PREFIX, WAKE_AUTO, WAKE_CHOOSER, WAKE_THERMOSTAT, presence)
 
 
 def thermostats(hass: HomeAssistant) -> dict[str, dr.DeviceEntry]:
     """Nests running Fledge that Home Assistant knows, by serial: the devices
-    nestlocal announces over MQTT discovery."""
+    nestlocal announces over MQTT discovery (nestlocal_<serial>)."""
     found = {}
     devices = dr.async_get(hass)
     for mqtt_entry in hass.config_entries.async_entries("mqtt"):
         for device in dr.async_entries_for_config_entry(devices, mqtt_entry.entry_id):
             # An identifier is (domain, id), or longer for some integrations.
             for identifier in device.identifiers:
-                if len(identifier) >= 2 and identifier[0] == "mqtt" and str(identifier[1]).startswith("nestlocal_"):
-                    serial = device.serial_number or str(identifier[1]).removeprefix("nestlocal_").upper()
+                if len(identifier) < 2 or identifier[0] != "mqtt" or not str(identifier[1]).startswith("nestlocal_"):
+                    continue
+                # Not a device of the Nest's own, as its boiler was on
+                # unfr0zen (nestlocal_<serial>_boiler).
+                its = str(identifier[1]).removeprefix("nestlocal_")
+                if "_" not in its:
+                    serial = device.serial_number or its.upper()
                     found[serial] = device
     return found
 
@@ -117,6 +122,9 @@ def options_from(user_input: dict[str, Any], names: dict[str, str] | None = None
     cameras = cards.camera_settings(user_input.get(CONF_CAMERAS), options[CONF_ENTITIES])
     if cameras:
         options[CONF_CAMERAS] = cameras
+    speakers = cards.speaker_settings(user_input.get(CONF_SPEAKERS), options[CONF_ENTITIES])
+    if speakers:
+        options[CONF_SPEAKERS] = speakers
     if user_input.get(CONF_ALERT_SOUND) in SOUNDS and user_input[CONF_ALERT_SOUND] != "chime":
         options[CONF_ALERT_SOUND] = user_input[CONF_ALERT_SOUND]
     if pin := cards.settings_lock(user_input.get(CONF_SETTINGS_PIN)):
@@ -201,7 +209,7 @@ class FledgeConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 # The panel's own settings, which the options flow keeps as they are.
-KEPT = (CONF_SCENES, CONF_CAMERAS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, CONF_ROOMS)
+KEPT = (CONF_SCENES, CONF_CAMERAS, CONF_SPEAKERS, CONF_ALERT_SOUND, CONF_SETTINGS_PIN, CONF_SHOW_SETTINGS, CONF_ROOMS)
 
 
 class FledgeOptionsFlow(OptionsFlow):
