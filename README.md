@@ -31,7 +31,7 @@ Open, a press shows its options and a long press does its main action:
 | **Switch** | its switch | | on / off | |
 | **Fan** | its speed, or its switch | the percentage, or low, medium, high where it has speeds | on / off | on / off, and **direction**, **oscillate** and **presets** where it has them |
 | **Other thermostat** | its target | the temperature, as the Nest sets its own | | its presets: eco, away… |
-| **Speaker** | its volume | the volume | play / pause | play / pause, previous, next, and its source (input) where it has them; album art and progress on the card |
+| **Speaker** | its volume | the volume | play / pause | play / pause, previous, next, and its source (input) where it has them; album art and progress on the card, the art edge to edge if you like |
 | **Option (select)** | its options | through them | | e.g. the Nest's hot water boost |
 | **Blind, cover** | how open | the position | open / close | open, close |
 | **Scene, script, button** | opens it | | runs it | Run |
@@ -172,7 +172,9 @@ saving:
 - **At night**: a different layout and lines, from sunset to sunrise (shifted
   by up to three hours), between set times, or while a sensor such as a bedtime
   switch is on (or off), drawn dimmer and warmer if you like, as dim as you
-  choose. (This dims what's drawn; the Nest keeps its own backlight level.)
+  choose, and the cards with it if you like (**Dim the cards too**, with the Nest
+  on Fledge 0.15.0 or later). (This dims what's drawn; the Nest keeps its own
+  backlight level.)
 
 The glance's layouts need the Nest on Fledge 0.9.0 or later (Battery 0.10.0);
 an older build shows the clock as before. More in [The glance](https://sysmoon14.github.io/fledge/docs/glance.html).
