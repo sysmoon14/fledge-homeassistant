@@ -2275,6 +2275,7 @@ class FledgePanel extends HTMLElement {
         <p class="muted small">Close enough to reach it, without touching it.</p>
         ${NEARS.map(([k, label, sub]) => this._presence("near", k, label, sub)).join("")}
         <div class="field narrowfield"><label for="cardidle">Screen stays on for (s)</label><input id="cardidle" type="number" min="5" max="600" value="${esc(d.card_idle)}" data-input="cardidle"></div>
+        <p class="muted small">A long time can drain the battery faster than a wall base charges it. At about 3.6 V the Nest turns its Wi-Fi off, for hours.</p>
         <div class="kv"><span>Turning a light down past 1% turns it off<span class="sub">The ring holds at 1% for a moment first. A switch turns off to the left and on to the right.</span></span>${this._switch("dimoff", d.dim_off, "Turning a light down past 1% turns it off")}</div>
         <p class="muted small">What the glance shows is chosen on the Glance tab.</p>
         ${keep ? `<div class="kv"><span>Keep screen on<span class="sub">Applies straight away</span></span>${this._switch("keepon", keepOn, "Keep screen on")}</div>` : ""}
